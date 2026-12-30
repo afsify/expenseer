@@ -79,8 +79,18 @@ try {
  let sequence=0;
  const pending=new Map();
  const dashboardHeaders=[];
+ let signInProbe;
+ const statusClass=status=>[200,400,401,403,409,429,500,503].includes(status)?String(status):'other';
  connection.addEventListener('message',event=>{
   const message=JSON.parse(event.data);
+  if(signInProbe && message.method==='Network.responseReceived'){
+   const {url,status}=message.params.response;
+   if(url===origin+'/api/v1/auth/login') signInProbe.login=statusClass(status);
+   if(url===origin+'/api/v1/auth/me') signInProbe.identity=statusClass(status);
+   if(url===origin+'/api/v1/dashboard'||url.startsWith(origin+'/api/v1/dashboard?')){
+    signInProbe.dashboard=statusClass(status);
+   }
+  }
   if(message.method==='Network.responseReceived' && message.params.response.url.startsWith(origin+'/api/v1/dashboard?')) {
    const headers=message.params.response.headers;
    dashboardHeaders.push({status:message.params.response.status,noStore:Object.entries(headers).some(([k,v])=>k.toLowerCase()==='cache-control'&&v==='no-store')});
@@ -134,8 +144,28 @@ try {
   await open('/sign-in','Welcome back');
   await fill('input[name=email]',email);
   await fill('input[name=password]',password);
-  await button('Sign in','form button[type=submit]');
-  await heading('Overview');
+  if(input.stage==='m2') signInProbe={login:'unseen',identity:'unseen',dashboard:'unseen'};
+  try {
+   await button('Sign in','form button[type=submit]');
+   await heading('Overview');
+  } catch(error) {
+   if(signInProbe){
+    const screen=await evaluate(()=>{
+     const path=location.pathname;
+     const heading=document.querySelector('h1')?.textContent?.trim();
+     return {
+      path:path==='/sign-in'?'sign-in':path==='/app'?'workspace':'other',
+      heading:heading==='Overview'?'overview':heading==='Welcome back'?'welcome':heading?'other':'absent',
+     };
+    }).catch(()=>null);
+    const path=['sign-in','workspace','other'].includes(screen?.path)?screen.path:'unavailable';
+    const knownHeading=['overview','welcome','other','absent'].includes(screen?.heading)?screen.heading:'unavailable';
+    console.log('M2 sign-in diagnostic '+JSON.stringify({...signInProbe,path,heading:knownHeading}));
+   }
+   throw error;
+  } finally {
+   signInProbe=undefined;
+  }
  };
  const signOut=async()=>{
   await nav('/app/preferences','Settings');
