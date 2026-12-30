@@ -1,0 +1,303 @@
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import express from 'express';
+import type { NextFunction, Request, Response } from 'express';
+import type { Pool, PoolClient } from 'pg';
+import { CURRENCY, LOCALE, TIME_ZONE, currentIndiaMonth } from '../shared/money.ts';
+import { consumeToken, login, logout, register, requestReset, sessionFor } from './auth.ts';
+import type { Session } from './auth.ts';
+import { check, HttpError } from './error.ts';
+import { dashboard, createTransaction, history, transaction, updateTransaction, voidTransaction } from './ledger.ts';
+import { migrationHealth } from './migration-readiness.ts';
+import { account, accounts, categories, createAccount, createCategory, runCommand, updateAccount, updateCategory } from './model.ts';
+import type { Scope } from './model.ts';
+import { fixedWindow, matchesToken, readSessionCookie } from './security.ts';
+import * as schema from './validation.ts';
+
+type Options = { pool: Pool; origin: string; localTest: boolean; staticDirectory?: string; hostedIngressToken?: string };
+type State = { session?: Session; token?: string; scope?: Scope };
+type Res = Response<unknown, State>;
+const unsafe = (method: string) => !['GET', 'HEAD', 'OPTIONS'].includes(method);
+export function createApp({ pool, origin, localTest, staticDirectory, hostedIngressToken }: Options) {
+  const app = express();
+  const api = express.Router();
+  const auth = express.Router();
+  const privateApi = express.Router();
+  const requiredHost = new URL(origin).host;
+  const hosted = hostedIngressToken !== undefined;
+  const cookieOptions = { httpOnly: true, sameSite: 'strict' as const, path: '/api/v1', secure: hosted };
+  const apiRate = fixedWindow(300, 60_000);
+  const authRate = fixedWindow(36, 60_000);
+  const principalRate = fixedWindow(12, 60_000);
+  app.disable('x-powered-by');
+  app.disable('etag');
+
+  app.use((req, res, next) => {
+    res.set({
+      'Cache-Control': 'no-store',
+      Pragma: 'no-cache',
+      'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': 'DENY',
+      'Referrer-Policy': 'no-referrer',
+      'Cross-Origin-Opener-Policy': 'same-origin',
+      'Cross-Origin-Resource-Policy': 'same-origin',
+      'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+    });
+    if (req.headers.host !== requiredHost) {
+      return next(new HttpError(400, 'invalid_host',
+        hosted ? 'Use the configured Expenseer URL.' : 'Use the configured local Expenseer URL.'));
+    }
+    if (hostedIngressToken !== undefined && (req.socket.remoteAddress !== '127.0.0.1'
+        || req.get('X-Forwarded-Proto') !== 'https'
+        || !matchesToken(req.get('X-Expenseer-Ingress'), hostedIngressToken))) {
+      return next(new HttpError(403, 'ingress_denied', 'Expenseer preview ingress is required.'));
+    }
+    next();
+  });
+
+  api.use((req, res, next) => {
+    const ip = req.socket.remoteAddress ?? 'local';
+    if (!apiRate(ip)) {
+      res.set('Retry-After', '60');
+      return next(new HttpError(429, 'rate_limited', 'Too many requests. Try again in a minute.'));
+    }
+    if (unsafe(req.method) && (req.get('Origin') !== origin || req.get('Sec-Fetch-Site') === 'cross-site')) {
+      return next(new HttpError(403, 'origin_denied', 'Open Expenseer from its local URL to continue.'));
+    }
+    if (unsafe(req.method) && !req.is('application/json')) {
+      return next(new HttpError(415, 'unsupported_media_type', 'Send a JSON request.'));
+    }
+    next();
+  });
+  api.use(express.json({ limit: '16kb' }));
+  api.get('/health', async (_req, res) => {
+    const health = await migrationHealth(sql => pool.query<{ name: string }>(sql));
+    res.status(health.status).json(health.body);
+  });
+
+  auth.use((req, res, next) => {
+    if (unsafe(req.method) && req.path !== '/logout' && !authRate(req.socket.remoteAddress ?? 'local')) {
+      res.set('Retry-After', '60');
+      return next(new HttpError(429, 'rate_limited', 'Too many authentication attempts. Try again in a minute.'));
+    }
+    next();
+  });
+
+  function limitPrincipal(req: Request, res: Response, email: string) {
+    if (!principalRate(req.path + '\n' + email)) {
+      res.set('Retry-After', '60');
+      throw new HttpError(429, 'rate_limited', 'Too many attempts. Try again in a minute.');
+    }
+  }
+
+  async function authenticated(req: Request, res: Res, next: NextFunction) {
+    const token = readSessionCookie(req.get('Cookie'));
+    const session = token ? await sessionFor(pool, token, hosted) : undefined;
+    if (!session || !token) throw new HttpError(401, 'sign_in_required', 'Sign in to continue.');
+    if (unsafe(req.method) && !matchesToken(req.get('X-CSRF-Token'), session.csrfToken)) {
+      throw new HttpError(403, 'csrf_denied', 'Refresh this page and try again.');
+    }
+    res.locals.session = session;
+    res.locals.token = token;
+    next();
+  }
+
+  function requireLocalMode() {
+    if (hosted || !localTest) throw new HttpError(404, 'not_found', 'This route is unavailable.');
+  }
+
+  function requireLocalEnrollment() {
+    if (hosted) throw new HttpError(404, 'not_found', 'This route is unavailable.');
+  }
+
+  auth.get('/local-mode', (_req, res) => {
+    res.json({ syntheticCodes: !hosted && localTest });
+  });
+
+  auth.post('/register', async (req, res) => {
+    requireLocalEnrollment();
+    const input = check(schema.registration, req.body);
+    limitPrincipal(req, res, input.email);
+    res.status(202).json({ accepted: true, ...await register(pool, input, localTest) });
+  });
+
+  auth.post('/verify', async (req, res) => {
+    requireLocalMode();
+    const { token } = check(schema.verification, req.body);
+    await consumeToken(pool, 'verify', token);
+    res.json({ verified: true });
+  });
+
+  auth.post('/login', async (req, res) => {
+    const input = check(schema.loginInput, req.body);
+    limitPrincipal(req, res, input.email);
+    if (hosted && !input.email.endsWith('@example.test')) {
+      throw new HttpError(401, 'invalid_credentials', 'Check the email and password.');
+    }
+    const token = await login(pool, input.email, input.password, readSessionCookie(req.get('Cookie')));
+    res.cookie('expenseer_session', token, { ...cookieOptions, maxAge: 8 * 60 * 60 * 1000 });
+    res.json({ signedIn: true });
+  });
+
+  auth.post('/reset-request', async (req, res) => {
+    requireLocalEnrollment();
+    const { email } = check(schema.emailInput, req.body);
+    limitPrincipal(req, res, email);
+    res.status(202).json({ accepted: true, ...await requestReset(pool, email, localTest) });
+  });
+
+  auth.post('/reset', async (req, res) => {
+    requireLocalMode();
+    const { token, password } = check(schema.passwordReset, req.body);
+    await consumeToken(pool, 'reset', token, password);
+    res.json({ reset: true });
+  });
+
+  auth.get('/me', authenticated, (_req, res: Res) => {
+    const { name, workspaceName, plan, showArchivedAccounts, csrfToken, isAdmin } = res.locals.session!;
+    res.json({ name, workspaceName, plan, showArchivedAccounts, csrfToken, isAdmin,
+      currency: CURRENCY, locale: LOCALE, timeZone: TIME_ZONE });
+  });
+
+  auth.post('/logout', authenticated, async (_req, res: Res) => {
+    await logout(pool, res.locals.token!);
+    res.clearCookie('expenseer_session', cookieOptions);
+    res.json({ signedOut: true });
+  });
+  api.use('/auth', auth);
+
+  api.get('/admin/overview', authenticated, async (_req, res: Res) => {
+    if (!res.locals.session?.isAdmin) throw new HttpError(403, 'admin_required', 'Operational admin access is required.');
+    const counts = (await pool.query(`SELECT (SELECT count(*)::text FROM users) AS users,
+      (SELECT count(*)::text FROM users WHERE verified_at IS NOT NULL) AS "verifiedUsers",
+      (SELECT count(*)::text FROM workspaces) AS workspaces,
+      (SELECT count(*)::text FROM sessions WHERE expires_at > now()) AS "activeSessions"`)).rows[0];
+    const plans = (await pool.query(`SELECT p.code, p.name, count(s.workspace_id)::text AS "activeSubscriptions"
+      FROM plans p LEFT JOIN subscriptions s ON s.plan_code = p.code AND s.status = 'active'
+      GROUP BY p.code, p.name ORDER BY p.code`)).rows;
+    res.json({ counts, plans });
+  });
+
+  privateApi.use(authenticated, (_req, res: Res, next) => {
+    const session = res.locals.session!;
+    if (session.isAdmin || !session.workspaceId || session.plan !== 'free') {
+      throw new HttpError(403, 'workspace_required', 'Personal workspace ownership is required.');
+    }
+    res.locals.scope = { workspaceId: session.workspaceId, userId: session.userId };
+    next();
+  });
+
+  const scope = (res: Res) => res.locals.scope!;
+  const id = (req: Request) => check(schema.identifier, req.params.id);
+  function command<T>(req: Request, res: Res, operation: string, payload: unknown, execute: (client: PoolClient) => Promise<T>) {
+    const key = check(schema.identifier, req.get('Idempotency-Key'));
+    return runCommand(pool, { scope: scope(res), operation, key, payload }, execute);
+  }
+
+  privateApi.patch('/preferences', async (req, res: Res) => {
+    const input = check(schema.preferences, req.body);
+    const { workspaceId, userId } = scope(res);
+    await pool.query('UPDATE memberships SET show_archived_accounts = $3 WHERE workspace_id = $1 AND user_id = $2',
+      [workspaceId, userId, input.showArchivedAccounts]);
+    res.json(input);
+  });
+
+  privateApi.get('/dashboard', async (req, res: Res) => {
+    const { month } = check(schema.dashboardQuery, req.query);
+    res.json(await dashboard(pool, scope(res).workspaceId, month ?? currentIndiaMonth()));
+  });
+
+  privateApi.get('/accounts', async (_req, res: Res) => {
+    res.json({ items: await accounts(pool, scope(res).workspaceId) });
+  });
+  privateApi.get('/accounts/:id', async (req, res: Res) => {
+    res.json(await account(pool, scope(res).workspaceId, id(req)));
+  });
+  privateApi.post('/accounts', async (req, res: Res) => {
+    const input = check(schema.accountInput, req.body);
+    res.status(201).json(await command(req, res, 'account.create', input,
+      client => createAccount(client, scope(res).workspaceId, input)));
+  });
+  privateApi.patch('/accounts/:id', async (req, res: Res) => {
+    const accountId = id(req);
+    const patch = check(schema.accountPatch, req.body);
+    res.json(await command(req, res, 'account.update', { accountId, patch },
+      client => updateAccount(client, scope(res).workspaceId, accountId, patch)));
+  });
+
+  privateApi.get('/categories', async (_req, res: Res) => {
+    res.json({ items: await categories(pool, scope(res).workspaceId) });
+  });
+  privateApi.post('/categories', async (req, res: Res) => {
+    const input = check(schema.categoryInput, req.body);
+    res.status(201).json(await command(req, res, 'category.create', input,
+      client => createCategory(client, scope(res).workspaceId, input)));
+  });
+  privateApi.patch('/categories/:id', async (req, res: Res) => {
+    const categoryId = id(req);
+    const patch = check(schema.categoryPatch, req.body);
+    res.json(await command(req, res, 'category.update', { categoryId, patch },
+      client => updateCategory(client, scope(res).workspaceId, categoryId, patch)));
+  });
+
+  privateApi.get('/transactions', async (req, res: Res) => {
+    res.json(await history(pool, scope(res).workspaceId, schema.historyFilters(req.query)));
+  });
+  privateApi.get('/exports/transactions', async (req, res: Res) => {
+    res.set('Content-Disposition', 'attachment; filename="expenseer-transactions.json"');
+    res.json(await history(pool, scope(res).workspaceId, schema.historyFilters(req.query)));
+  });
+  privateApi.get('/transactions/:id', async (req, res: Res) => {
+    res.json(await transaction(pool, scope(res).workspaceId, id(req)));
+  });
+  privateApi.post('/transactions', async (req, res: Res) => {
+    const input = check(schema.postingInput, req.body);
+    res.status(201).json(await command(req, res, 'transaction.create', input,
+      client => createTransaction(client, scope(res).workspaceId, input)));
+  });
+  privateApi.patch('/transactions/:id', async (req, res: Res) => {
+    const transactionId = id(req);
+    const input = check(schema.postingPatch, req.body);
+    res.json(await command(req, res, 'transaction.update', { transactionId, ...input },
+      client => updateTransaction(client, scope(res).workspaceId, transactionId, input.version, input.transaction)));
+  });
+  privateApi.post('/transactions/:id/void', async (req, res: Res) => {
+    const transactionId = id(req);
+    const input = check(schema.voidInput, req.body);
+    res.json(await command(req, res, 'transaction.void', { transactionId, ...input },
+      client => voidTransaction(client, scope(res).workspaceId, transactionId, input.version)));
+  });
+  api.use(privateApi);
+  api.use((_req, _res, next) => next(new HttpError(404, 'not_found', 'This API route is unavailable.')));
+  app.use('/api/v1', api);
+  app.use('/api', (_req, _res, next) => next(new HttpError(404, 'not_found', 'This API version is unavailable.')));
+
+  if (staticDirectory && existsSync(join(staticDirectory, 'index.html'))) {
+    app.use(express.static(staticDirectory, { cacheControl: false, dotfiles: 'deny', etag: false, lastModified: false }));
+    app.get(['/', '/demo', '/register', '/sign-in', '/reset', '/verify', '/app', '/app/{*path}'], (_req, res) => {
+      res.sendFile(join(staticDirectory, 'index.html'), { cacheControl: false, lastModified: false });
+    });
+    app.get('/{*page}', (req, res, next) => {
+      if (req.accepts(['json', 'html']) !== 'html') return next();
+      res.status(404).sendFile(join(staticDirectory, 'index.html'), { cacheControl: false, lastModified: false });
+    });
+  }
+  app.use((_req, _res, next) => next(new HttpError(404, 'not_found', 'This page is unavailable. Build the web app before opening it.')));
+  app.use((error: unknown, _req: Request, res: Response, next: NextFunction) => {
+    if (res.headersSent) return next(error);
+    const details = error as { code?: string; type?: string };
+    let failure: HttpError;
+    if (error instanceof HttpError) failure = error;
+    else if (details.type === 'entity.parse.failed') failure = new HttpError(400, 'invalid_json', 'The JSON body is invalid.');
+    else if (details.type === 'entity.too.large') failure = new HttpError(413, 'payload_too_large', 'The request exceeds 16 KiB.');
+    else if (details.code === '23505') failure = new HttpError(409, 'name_in_use', 'A record with this name already exists.');
+    else if (['ECONNREFUSED', 'ECONNRESET', '28P01', '3D000', '42P01', '57P01', '53300'].includes(details.code ?? '')) {
+      failure = new HttpError(503, 'database_unavailable', 'The local database is unavailable. Check the server configuration and migrations.');
+    } else {
+      console.error('Expenseer request failed', details.code ?? (error instanceof Error ? error.name : 'unknown'));
+      failure = new HttpError(500, 'internal_error', 'Expenseer could not complete this request.');
+    }
+    res.status(failure.status).json({ error: { code: failure.code, message: failure.message, fields: failure.fields } });
+  });
+  return app;
+}

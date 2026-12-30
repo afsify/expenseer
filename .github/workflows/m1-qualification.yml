@@ -1,0 +1,204 @@
+# Manual qualification of the M1 source snapshot with the historical posting-date fix.
+name: Expenseer M1 synthetic qualification
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    if: github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      HOST: 127.0.0.1
+      PORT: '4173'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.23.5'
+      - name: Verify runner and harness prerequisites
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(node --version)" = v22.23.5
+          test "$(id -u)" -ne 0
+          test ! -e .env && test ! -L .env
+          printf '%s  %s\n' '0c7eb67bdb68b0eab0a455be70306083e88a6f620e2acd76e48911a4f3d29144' ci/authenticated-browser-linux-ci.mjs | sha256sum --check --status
+          browser=$(command -v google-chrome)
+          test -x "$(realpath "$browser")"
+      - name: Build verified PostgreSQL 17.12 in runner scratch space
+        id: pg_build
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential bison flex libreadline-dev zlib1g-dev libicu-dev libssl-dev pkg-config
+          pgroot=$(mktemp -d "$RUNNER_TEMP/expenseer-pg17.XXXXXXXX")
+          keep=0
+          cleanup_build() {
+            rc=$?
+            trap - EXIT
+            [[ "$pgroot" == "$RUNNER_TEMP"/expenseer-pg17.* && -d "$pgroot" && ! -L "$pgroot" ]] || exit 1
+            if (( keep )); then
+              rm -rf -- "$pgroot/postgresql-17.12" "$pgroot/postgresql-17.12.tar.bz2"
+            else
+              rm -rf -- "$pgroot"
+            fi
+            exit "$rc"
+          }
+          trap cleanup_build EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          archive="$pgroot/postgresql-17.12.tar.bz2"
+          curl --fail --silent --show-error --proto '=https' --output "$archive" https://ftp.postgresql.org/pub/source/v17.12/postgresql-17.12.tar.bz2
+          test "$(stat -c %s "$archive")" = 22292547
+          printf '%s  %s\n' '9cf136a703d8ee2f83465c43be4e9e8e7930c82b0bfba13be7e2537be769ac55' "$archive" | sha256sum --check --strict
+          tar -xjf "$archive" -C "$pgroot"
+          (
+            cd "$pgroot/postgresql-17.12"
+            ./configure --prefix="$pgroot/install" --with-ssl=openssl
+            make -j2
+            make -j2 install
+          )
+          bin="$pgroot/install/bin"
+          for tool in initdb pg_ctl pg_controldata postgres psql; do test -x "$bin/$tool"; done
+          test "$("$bin/postgres" --version)" = 'postgres (PostgreSQL) 17.12'
+          printf 'EXPENSEER_PG_BUILD_ROOT=%s\nEXPENSEER_PG_BIN=%s\n' "$pgroot" "$bin" >> "$GITHUB_ENV"
+          keep=1
+      - name: Install locked dependencies and check M1 source
+        id: m1_build
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          npm test
+          npm run typecheck
+          npm run lint
+          npm run build
+      - name: Qualify disposable PostgreSQL and authenticated browser
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          bin="$EXPENSEER_PG_BIN"
+          test "$bin" = "$EXPENSEER_PG_BUILD_ROOT/install/bin"
+          test "$("$bin/postgres" --version)" = 'postgres (PostgreSQL) 17.12'
+          export EXPENSEER_CI_BROWSER="$(command -v google-chrome)"
+          work=$(mktemp -d "$RUNNER_TEMP/expenseer-m1.XXXXXXXX")
+          export TMPDIR="$work"
+          app_pid=''
+          db_started=0
+          stop_app() {
+            if [[ -n "$app_pid" ]]; then
+              kill -TERM "$app_pid" 2>/dev/null || true
+              for attempt in {1..20}; do
+                kill -0 "$app_pid" 2>/dev/null || break
+                sleep 0.2
+              done
+              kill -KILL "$app_pid" 2>/dev/null || true
+              wait "$app_pid" || true
+              app_pid=''
+            fi
+          }
+          cleanup() {
+            rc=$?
+            trap - EXIT
+            stop_app
+            if (( db_started )) || [[ -f "$work/pg-data/postmaster.pid" ]]; then
+              if ! "$bin/pg_ctl" -D "$work/pg-data" -w -t 15 -m fast stop >/dev/null 2>&1; then
+                echo 'Owned PostgreSQL did not confirm shutdown'; exit 1
+              fi
+            fi
+            [[ "$work" == "$RUNNER_TEMP"/expenseer-m1.* && -d "$work" && ! -L "$work" ]] || exit 1
+            rm -rf -- "$work"
+            exit "$rc"
+          }
+          trap cleanup EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          for port in 4173 55432; do test -z "$(ss -H -ltn "sport = :$port")"; done
+          secret() { node -e "process.stdout.write(require('node:crypto').randomBytes(24).toString('hex').toUpperCase())"; }
+          bootstrap=$(secret); dev=$(secret); test_db=$(secret)
+          printf '%s\n' "$bootstrap" > "$work/bootstrap"
+          "$bin/initdb" -D "$work/pg-data" --username=expenseer_ci_bootstrap --pwfile="$work/bootstrap" --auth=scram-sha-256 --encoding=UTF8 --locale=C >/dev/null
+          rm -- "$work/bootstrap"
+          identity=$(LC_ALL=C "$bin/pg_controldata" "$work/pg-data" | awk -F ': *' '/^Database system identifier:/ {print $2}')
+          [[ "$identity" =~ ^[1-9][0-9]+$ ]]
+          "$bin/pg_ctl" -D "$work/pg-data" -l "$work/postgres.log" -w -t 15 -o "-h 127.0.0.1 -p 55432 -c unix_socket_directories=''" start >/dev/null
+          db_started=1
+          observed=$(PGPASSWORD="$bootstrap" "$bin/psql" -XqAt -h 127.0.0.1 -p 55432 -U expenseer_ci_bootstrap -d postgres -c "SELECT system_identifier || '|' || current_setting('data_directory') || '|' || host(inet_server_addr()) FROM pg_control_system()")
+          test "$observed" = "$identity|$work/pg-data|127.0.0.1"
+          PGPASSWORD="$bootstrap" "$bin/psql" -Xq -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 55432 -U expenseer_ci_bootstrap -d postgres >"$work/provision.log" 2>&1 <<SQL
+          CREATE ROLE expenseer_dev LOGIN PASSWORD '$dev';
+          CREATE ROLE expenseer_test LOGIN PASSWORD '$test_db';
+          REVOKE CONNECT ON DATABASE postgres, template0, template1 FROM PUBLIC;
+          CREATE DATABASE expenseer_dev OWNER expenseer_dev ALLOW_CONNECTIONS false;
+          CREATE DATABASE expenseer_test OWNER expenseer_test ALLOW_CONNECTIONS false;
+          REVOKE CONNECT, TEMPORARY ON DATABASE expenseer_dev, expenseer_test FROM PUBLIC;
+          ALTER DATABASE expenseer_dev ALLOW_CONNECTIONS true;
+          ALTER DATABASE expenseer_test ALLOW_CONNECTIONS true;
+          SQL
+          unset bootstrap
+          for db in expenseer_dev expenseer_test; do
+            if [[ "$db" == expenseer_dev ]]; then password=$dev; other=expenseer_test; else password=$test_db; other=expenseer_dev; fi
+            state=$(PGPASSWORD="$password" "$bin/psql" -XqAt -h 127.0.0.1 -p 55432 -U "$db" -d "$db" -c "SELECT current_database() || '|' || current_user || '|' || has_database_privilege(current_user, '$other', 'CONNECT')")
+            test "$state" = "$db|$db|false"
+          done
+          unset password
+          unset DATABASE_URL TEST_DATABASE_URL
+          if ! TEST_DATABASE_URL="postgres://expenseer_test:$test_db@127.0.0.1:55432/expenseer_test" npm run test:db >"$work/db-suite.log" 2>&1; then
+            grep -E '^# (tests|pass|fail|cancelled|skipped) [0-9]+$' "$work/db-suite.log" || true
+            exit 1
+          fi
+          grep -E '^# (tests|pass|fail|cancelled|skipped) [0-9]+$' "$work/db-suite.log"
+          grep -Fxq '# tests 10' "$work/db-suite.log"
+          grep -Fxq '# pass 10' "$work/db-suite.log"
+          grep -Fxq '# fail 0' "$work/db-suite.log"
+          grep -Fxq '# cancelled 0' "$work/db-suite.log"
+          grep -Fxq '# skipped 0' "$work/db-suite.log"
+          unset test_db
+          dev_url="postgres://expenseer_dev:$dev@127.0.0.1:55432/expenseer_dev"
+          unset dev
+          DATABASE_URL="$dev_url" npm run migrate
+          DATABASE_URL="$dev_url" NODE_ENV=development EXPENSEER_LOCAL_TEST=1 npm run seed
+          start_app() {
+            DATABASE_URL="$dev_url" NODE_ENV=development EXPENSEER_LOCAL_TEST=1 \
+              node --env-file-if-exists=.env --experimental-strip-types server/start.ts >"$work/app.log" 2>&1 &
+            app_pid=$!
+            for attempt in {1..30}; do
+              kill -0 "$app_pid"
+              if curl --noproxy '*' --fail --silent --output /dev/null http://127.0.0.1:4173/api/v1/health; then return; fi
+              sleep 1
+            done
+            return 1
+          }
+          suffix=$(node -e "process.stdout.write(require('node:crypto').randomUUID())")
+          desktop_pw=$(secret); mobile_pw=$(secret)
+          smoke() {
+            printf '{"stage":"%s","email":"smoke-%s-%s@example.test","password":"%s"}\n' "$1" "$2" "$suffix" "$3" |
+              node ci/authenticated-browser-linux-ci.mjs
+          }
+          start_app
+          smoke desktop desktop "$desktop_pw"
+          smoke mobile mobile "$mobile_pw"
+          stop_app
+          start_app
+          smoke restart desktop "$desktop_pw"
+          unset dev_url desktop_pw mobile_pw
+      - name: Qualify managed PostgreSQL TLS and restricted startup
+        if: ${{ !cancelled() && steps.pg_build.outcome == 'success' && steps.m1_build.outcome == 'success' }}
+        shell: bash
+        run: bash ci/qualify-managed-preview-tls.sh
+      - name: Remove runner PostgreSQL build and installation
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          root=${EXPENSEER_PG_BUILD_ROOT:-}
+          if [[ -n "$root" ]]; then
+            [[ "$root" == "$RUNNER_TEMP"/expenseer-pg17.* && -d "$root" && ! -L "$root" ]]
+            rm -rf -- "$root"
+          fi

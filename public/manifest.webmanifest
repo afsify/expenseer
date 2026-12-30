@@ -1,0 +1,14 @@
+{
+  "id": "/",
+  "name": "Expenseer",
+  "short_name": "Expenseer",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "lang": "en-IN",
+  "theme_color": "#f5f5ef",
+  "background_color": "#f5f5ef",
+  "icons": [
+    { "src": "/expenseer.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

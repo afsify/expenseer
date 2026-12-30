@@ -1,0 +1,47 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { migrationHealth } from '../server/migration-readiness.ts';
+
+const foundation = '001_foundation.sql';
+const ledger = '002_ledger.sql';
+const unavailable = {
+  status: 503,
+  body: { error: {
+    code: 'database_unavailable', message: 'The local database is unavailable. Check the server configuration and migrations.',
+  } },
+};
+
+function withApplied(...names: string[]) {
+  return migrationHealth(async () => ({ rows: names.map(name => ({ name })) }));
+}
+
+test('health is ready when all required migration names are recorded', async () => {
+  const queries: string[] = [];
+  const health = await migrationHealth(async sql => {
+    queries.push(sql);
+    return { rows: [{ name: foundation }, { name: ledger }] };
+  });
+  assert.deepEqual(queries, ['SELECT name FROM expenseer_migrations']);
+  assert.deepEqual(health, { status: 200, body: { status: 'ok', milestone: 'M1' } });
+});
+
+test('an empty migration table is unavailable', async () => {
+  assert.deepEqual(await withApplied(), unavailable);
+});
+
+test('an absent required migration makes health unavailable', async () => {
+  assert.deepEqual(await withApplied(foundation), unavailable);
+});
+
+test('a recorded latest migration cannot mask a missing earlier migration', async () => {
+  assert.deepEqual(await withApplied(ledger), unavailable);
+});
+
+test('unrelated migration names cannot mask missing required names', async () => {
+  assert.deepEqual(await withApplied(ledger, '003_unrelated.sql'), unavailable);
+});
+
+test('a failed migration query returns a generic unavailable response', async () => {
+  const health = await migrationHealth(async () => { throw new Error('Synthetic internal database error'); });
+  assert.deepEqual(health, unavailable);
+});

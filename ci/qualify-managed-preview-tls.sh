@@ -1,0 +1,169 @@
+#!/usr/bin/env bash
+set +x
+set -euo pipefail
+umask 077
+[[ ${CI:-} == true && ${GITHUB_ACTIONS:-} == true && $(id -u) != 0 ]]
+test "$(node --version)" = v22.23.5
+test "${EXPENSEER_PG_BIN:?}" = "${EXPENSEER_PG_BUILD_ROOT:?}/install/bin"
+bin=$EXPENSEER_PG_BIN
+test "$("$bin/postgres" --version)" = 'postgres (PostgreSQL) 17.12'
+test ! -e .env && test ! -L .env
+for port in 4174 55434 55435; do test -z "$(ss -H -ltn "sport = :$port")"; done
+for name in pg-preview.example.test wrong-preview.example.test; do
+  if getent hosts "$name" >/dev/null; then exit 1; fi
+done
+
+work=$(mktemp -d "${RUNNER_TEMP:?}/expenseer-managed-tls.XXXXXXXX")
+marker="expenseer-managed-tls-$(openssl rand -hex 12)"
+hosts_added=0
+app_pid=''
+stage=fixture
+stop_app() {
+  if [[ -n "$app_pid" ]]; then
+    kill -TERM "$app_pid" 2>/dev/null || true
+    for attempt in {1..20}; do
+      kill -0 "$app_pid" 2>/dev/null || break
+      sleep 0.2
+    done
+    kill -KILL "$app_pid" 2>/dev/null || true
+    wait "$app_pid" || true
+    app_pid=''
+  fi
+}
+cleanup() {
+  rc=$?
+  trap - EXIT
+  set +e
+  stop_app
+  for name in tls plain; do
+    if [[ -f "$work/$name/postmaster.pid" ]]; then
+      "$bin/pg_ctl" -D "$work/$name" -w -t 15 -m fast stop >/dev/null 2>&1 || rc=1
+    fi
+  done
+  if (( hosts_added )); then sudo sed -i "/# $marker\$/d" /etc/hosts || rc=1; fi
+  if [[ "$work" == "$RUNNER_TEMP"/expenseer-managed-tls.* && -d "$work" && ! -L "$work" && ! -f "$work/tls/postmaster.pid" && ! -f "$work/plain/postmaster.pid" ]]; then
+    rm -rf -- "$work" || rc=1
+  else
+    rc=1
+  fi
+  if (( rc )); then printf 'Managed PostgreSQL qualification failed at %s or cleanup.\n' "$stage"; fi
+  exit "$rc"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+hosts_added=1
+printf '127.0.0.1 pg-preview.example.test wrong-preview.example.test # %s\n' "$marker" | sudo tee -a /etc/hosts >/dev/null
+
+secret() { openssl rand -hex 32; }
+bootstrap=$(secret)
+runtime=$(secret)
+ingress=$(secret)
+printf '%s\n' "$bootstrap" > "$work/bootstrap"
+for name in tls plain; do
+  "$bin/initdb" -D "$work/$name" -U expenseer_ci_bootstrap --pwfile="$work/bootstrap" --auth=scram-sha-256 --encoding=UTF8 --locale=C >"$work/$name-init.log" 2>&1
+done
+rm -- "$work/bootstrap"
+new_ca() {
+  openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=Expenseer synthetic $1 CA" -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' -keyout "$work/$1.key" -out "$work/$1.pem" 2>>"$work/openssl.log"
+}
+new_ca trusted
+new_ca unrelated
+openssl req -new -newkey rsa:2048 -nodes -subj '/CN=pg-preview.example.test' -keyout "$work/tls/server.key" -out "$work/server.csr" 2>>"$work/openssl.log"
+printf '%s\n' 'subjectAltName=DNS:pg-preview.example.test' 'basicConstraints=critical,CA:FALSE' 'extendedKeyUsage=serverAuth' > "$work/leaf.ext"
+openssl x509 -req -in "$work/server.csr" -CA "$work/trusted.pem" -CAkey "$work/trusted.key" -CAcreateserial -days 1 -extfile "$work/leaf.ext" -out "$work/tls/server.crt" 2>>"$work/openssl.log"
+"$bin/pg_ctl" -D "$work/tls" -l "$work/tls.log" -w -t 15 -o "-h 127.0.0.1 -p 55434 -c unix_socket_directories='' -c ssl=on" start >/dev/null
+"$bin/pg_ctl" -D "$work/plain" -l "$work/plain.log" -w -t 15 -o "-h 127.0.0.1 -p 55435 -c unix_socket_directories='' -c ssl=off" start >/dev/null
+
+admin() {
+  PGSSLMODE=verify-full PGSSLROOTCERT="$work/trusted.pem" PGPASSWORD="$bootstrap" "$bin/psql" -Xq -v ON_ERROR_STOP=1 -h pg-preview.example.test -p 55434 -U expenseer_ci_bootstrap "$@" >>"$work/provision.log" 2>&1
+}
+stage=provision
+admin -d postgres <<SQL
+CREATE ROLE expenseer_preview_owner NOLOGIN;
+CREATE ROLE expenseer_preview_runtime LOGIN PASSWORD '$runtime';
+CREATE ROLE expenseer_ci_negative NOLOGIN;
+CREATE DATABASE expenseer_preview OWNER expenseer_preview_owner;
+REVOKE ALL ON DATABASE expenseer_preview FROM PUBLIC;
+GRANT CONNECT ON DATABASE expenseer_preview TO expenseer_preview_runtime;
+SQL
+admin -d expenseer_preview <<'SQL'
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+GRANT USAGE ON SCHEMA public TO expenseer_preview_runtime;
+SQL
+# Use the application's migration runner as the schema owner.
+EXPENSEER_CI_BOOTSTRAP="$bootstrap" EXPENSEER_CI_CA_FILE="$work/trusted.pem" node --input-type=module >"$work/migration.log" 2>&1 <<'JS'
+import pg from 'pg';
+import { readFile } from 'node:fs/promises';
+import { migrate } from './server/migrate.ts';
+const pool = new pg.Pool({
+  host: 'pg-preview.example.test', port: 55434, database: 'expenseer_preview',
+  user: 'expenseer_ci_bootstrap', password: process.env.EXPENSEER_CI_BOOTSTRAP,
+  options: '-c role=expenseer_preview_owner',
+  ssl: { ca: await readFile(process.env.EXPENSEER_CI_CA_FILE, 'utf8'), rejectUnauthorized: true },
+});
+try { await migrate(pool); } finally { await pool.end(); }
+JS
+admin -d expenseer_preview -c 'GRANT SELECT ON expenseer_migrations TO expenseer_preview_runtime'
+
+unset DATABASE_URL TEST_DATABASE_URL EXPENSEER_PREVIEW_DATABASE_URL NODE_TLS_REJECT_UNAUTHORIZED PGREPLICATION PGBINARY
+export HOST=127.0.0.1 PORT=4174 EXPENSEER_MODE=hosted-preview-managed EXPENSEER_LOCAL_TEST=0
+export EXPENSEER_PREVIEW_ORIGIN=https://expenseer-preview.example.test
+export EXPENSEER_PREVIEW_INGRESS_TOKEN="$ingress"
+export EXPENSEER_PREVIEW_PG_HOST=pg-preview.example.test EXPENSEER_PREVIEW_PG_PORT=55434
+export EXPENSEER_PREVIEW_PG_DATABASE=expenseer_preview EXPENSEER_PREVIEW_PG_USER=expenseer_preview_runtime
+export EXPENSEER_PREVIEW_PG_PASSWORD="$runtime" EXPENSEER_PREVIEW_PG_CA_PEM="$(cat "$work/trusted.pem")"
+export EXPENSEER_CI_OTHER_CA_PEM="$(cat "$work/unrelated.pem")" EXPENSEER_CI_PLAINTEXT_PORT=55435
+stage=transport
+if ! node --experimental-test-isolation=none --test tests/managed-preview-tls.test.ts >"$work/test.log" 2>&1; then
+  grep -E '^# (tests|pass|fail|cancelled|skipped) [0-9]+$' "$work/test.log" || true
+  exit 1
+fi
+for count in 'tests 3' 'pass 3' 'fail 0' 'cancelled 0' 'skipped 0'; do grep -Fxq "# $count" "$work/test.log"; done
+
+stage=startup
+printf 'header = "Host: expenseer-preview.example.test"\nheader = "X-Forwarded-Proto: https"\nheader = "X-Expenseer-Ingress: %s"\n' "$ingress" > "$work/ingress.curl"
+start_app() {
+  node --experimental-strip-types server/start.ts >"$work/app.log" 2>&1 &
+  app_pid=$!
+}
+start_app
+ready=0
+for attempt in {1..30}; do
+  kill -0 "$app_pid"
+  if curl --noproxy '*' --config "$work/ingress.curl" --fail --silent --max-time 2 --output /dev/null http://127.0.0.1:4174/api/v1/health; then ready=1; break; fi
+  sleep 0.2
+done
+test "$ready" = 1
+test "$(curl --noproxy '*' --silent --max-time 2 --output /dev/null --write-out '%{http_code}' -H 'Host: expenseer-preview.example.test' -H 'X-Forwarded-Proto: https' http://127.0.0.1:4174/api/v1/health)" = 403
+stop_app
+
+expect_denied() {
+  test -z "$(ss -H -ltn 'sport = :4174')"
+  start_app
+  for attempt in {1..50}; do
+    test -z "$(ss -H -ltn 'sport = :4174')"
+    if ! kill -0 "$app_pid" 2>/dev/null; then
+      rc=0
+      wait "$app_pid" || rc=$?
+      app_pid=''
+      test "$rc" = 1
+      grep -Fq 'Hosted preview could not verify its dedicated database and restricted role.' "$work/app.log"
+      return
+    fi
+    sleep 0.1
+  done
+  return 1
+}
+stage=role-membership
+admin -d expenseer_preview -c 'GRANT expenseer_ci_negative TO expenseer_preview_runtime'
+expect_denied
+admin -d expenseer_preview -c 'REVOKE expenseer_ci_negative FROM expenseer_preview_runtime'
+stage=schema-privilege
+admin -d expenseer_preview -c 'GRANT CREATE ON SCHEMA public TO expenseer_preview_runtime'
+expect_denied
+admin -d expenseer_preview -c 'REVOKE CREATE ON SCHEMA public FROM expenseer_preview_runtime'
+stage=database-privilege
+admin -d expenseer_preview -c 'GRANT CREATE ON DATABASE expenseer_preview TO expenseer_preview_runtime'
+expect_denied
+printf '%s\n' 'PASS managed PostgreSQL TLS tests (3), restricted startup, and direct ingress-token boundary'

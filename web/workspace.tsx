@@ -1,0 +1,407 @@
+import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from 'react';
+import type { FormEvent } from 'react';
+import type { Account, Category, Dashboard, Identity, Page, Transaction } from '../shared/contracts.ts';
+import { transactionKinds } from '../shared/contracts.ts';
+import { currentIndiaMonth } from '../shared/money.ts';
+import { api, errorMessage, postingSession, RequestFailure, useRequest, useSubmission } from './api.ts';
+import { AccountForm, CategoryForm, PostingDetail, PostingForm } from './forms.tsx';
+import type { SubmitPosting } from './forms.tsx';
+import { emptyPostingSnapshot } from './posting-attempts.ts';
+import type { PostingAttempts } from './posting-attempts.ts';
+import { accountLabels, Brand, dayStart, Empty, kindLabels, LedgerRows, Metrics, Modal, Money, Status } from './widgets.tsx';
+
+const menu = [
+  { path: '/app', name: 'Overview', icon: '◫' }, { path: '/app/accounts', name: 'Accounts', icon: '▤' },
+  { path: '/app/transactions', name: 'Activity', icon: '⇄' }, { path: '/app/categories', name: 'Categories', icon: '◇' },
+  { path: '/app/preferences', name: 'Settings', icon: '⚙' },
+] as const;
+
+type Selection =
+  | { kind: 'add'; title: string; separate?: boolean }
+  | { kind: 'account-form'; title: string; account?: Account }
+  | { kind: 'account'; title: string; id: string }
+  | { kind: 'category'; title: string; category?: Category }
+  | { kind: 'transaction'; title: string; id: string };
+
+type Select = (selection: Selection) => void;
+
+const noPostingSubscription = () => () => {};
+const noPostingSnapshot = () => emptyPostingSnapshot;
+
+function PostingRetries({ attempts, busy, retry }: {
+  attempts: ReturnType<PostingAttempts['getSnapshot']>['unresolved']; busy: boolean; retry: (key: string) => void;
+}) {
+  return <section className="field-stack" aria-label="Unresolved transaction requests">
+    <p>Expenseer could not confirm these requests. They may already have been saved. Retry the original request to recover its result.</p>
+    {attempts.map(attempt => <div className="field-stack" key={attempt.key}>
+      <strong>{attempt.description}</strong>
+      <p className="error-message">{attempt.error}</p>
+      <button className="button secondary" disabled={busy} onClick={() => retry(attempt.key)}>Retry original request</button>
+    </div>)}
+  </section>;
+}
+
+function AccountRows({ items, select }: { items: Account[]; select: Select }) {
+  return <ul className="compact-list account-list">{items.map(account => <li key={account.id}>
+    <button className="account-row" onClick={() => select({ kind: 'account', title: 'Account details', id: account.id })}>
+      <span className="account-icon" aria-hidden="true">{account.kind === 'credit_card' ? '▰' : account.kind === 'cash' ? '₹' : '▤'}</span>
+      <span className="account-name"><strong>{account.name}</strong><small>{accountLabels[account.kind]}{account.archivedAt ? ' · Archived' : ''}</small></span>
+      <Money value={account.balancePaise} />
+    </button>
+  </li>)}</ul>;
+}
+
+function Overview({ identity, revision, select, navigate }: { identity: Identity; revision: number; select: Select; navigate: (path: string) => void }) {
+  const [month, setMonth] = useState(currentIndiaMonth);
+  const result = useRequest<Dashboard>('/dashboard?month=' + month, revision);
+  const data = result.data;
+  const visibleAccounts = data?.accounts.filter(account => identity.showArchivedAccounts || !account.archivedAt) ?? [];
+  return <>
+    <div className="page-heading"><div><h1>Overview</h1><p>Welcome, {identity.name}. Here’s where your money stands.</p></div>
+      <label className="month-select"><span>Reporting month · IST</span><input type="month" min="2000-01" max="2099-12" value={month}
+        onChange={event => { if (/^20\d\d-(0[1-9]|1[0-2])$/.test(event.target.value)) setMonth(event.target.value); }} /></label>
+    </div>
+    {data ? <>
+      <Metrics data={data} />
+      <div className="dashboard-grid">
+        <section className="panel">
+          <div className="panel-title"><h2>Accounts</h2><button className="text-button" onClick={() => navigate('/app/accounts')}>View accounts</button></div>
+          {visibleAccounts.length ? <AccountRows items={visibleAccounts} select={select} /> : <Empty title="No visible accounts">
+            <button className="button secondary small" onClick={() => select({ kind: 'account-form', title: 'Add account' })}>Add account</button>
+          </Empty>}
+        </section>
+        <section className="panel">
+          <div className="panel-title"><h2>Recent activity</h2><button className="text-button" onClick={() => navigate('/app/transactions')}>View activity</button></div>
+          {data.recent.length ? <LedgerRows items={data.recent} onSelect={id => select({ kind: 'transaction', title: 'Transaction details', id })} />
+            : <Empty title="No transactions yet">Add an income, expense or transfer to start.</Empty>}
+        </section>
+      </div>
+    </> : <Status error={result.error} retry={result.retry} />}
+  </>;
+}
+
+function AccountPage({ identity, revision, select }: { identity: Identity; revision: number; select: Select }) {
+  const result = useRequest<{ items: Account[] }>('/accounts', revision);
+  const [showArchived, setShowArchived] = useState(identity.showArchivedAccounts);
+  const items = result.data?.items.filter(account => showArchived || !account.archivedAt);
+  return <>
+    <div className="page-heading"><div><h1>Accounts</h1><p>Track cash, bank accounts and cards independently.</p></div>
+      <button className="button primary" onClick={() => select({ kind: 'account-form', title: 'Add account' })}>+ Add account</button>
+    </div>
+    <section className="panel">
+      <label className="check"><input type="checkbox" checked={showArchived} onChange={event => setShowArchived(event.target.checked)} />Show archived accounts</label>
+      {items ? items.length ? <AccountRows items={items} select={select} />
+        : <Empty title="No accounts to show">Add an account or show archived accounts.</Empty>
+        : <Status error={result.error} retry={result.retry} />}
+    </section>
+  </>;
+}
+
+function AccountDetail({ id, identity, select, changed }: { id: string; identity: Identity; select: Select; changed: () => void }) {
+  const result = useRequest<Account>('/accounts/' + id);
+  const history = useRequest<Page<Transaction>>('/transactions?accountId=' + id + '&limit=5');
+  const request = useSubmission(identity.csrfToken);
+  if (!result.data) return <Status error={result.error} retry={result.retry} />;
+  const account = result.data;
+  return <div className="field-stack">
+    <div><h3>{account.name}</h3><p className="detail-value"><Money value={account.balancePaise} /></p></div>
+    <dl className="detail-list"><dt>Type</dt><dd>{accountLabels[account.kind]}</dd>
+      <dt>Opening balance</dt><dd><Money value={account.openingPaise} /></dd>
+      <dt>Status</dt><dd>{account.archivedAt ? 'Archived' : 'Active'}</dd></dl>
+    {request.error && <p role="alert" className="error-message">{request.error}</p>}
+    <div className="actions">
+      <button className="button primary" onClick={() => select({ kind: 'account-form', title: 'Edit account', account })}>Edit account</button>
+      <button className="button secondary" disabled={request.busy} onClick={() => void request.submit('/accounts/' + id, 'PATCH',
+        { version: account.version, archived: !account.archivedAt }, () => { changed(); result.retry(); })}>
+        {request.busy ? 'Saving…' : account.archivedAt ? 'Restore account' : 'Archive account'}
+      </button>
+    </div>
+    <h3>Recent transactions</h3>
+    {history.data ? history.data.items.length ? <LedgerRows items={history.data.items} onSelect={item => select({ kind: 'transaction', title: 'Transaction details', id: item })} />
+      : <Empty title="No activity on this account" /> : <Status error={history.error} retry={history.retry} />}
+  </div>;
+}
+
+function CategoryItem({ category, identity, select, changed }: { category: Category; identity: Identity; select: Select; changed: () => void }) {
+  const request = useSubmission(identity.csrfToken);
+  return <li className="category-row">
+    <span><strong>{category.name}</strong>{category.archivedAt && <small>Archived</small>}
+      {request.error && <small className="error-message" role="alert">{request.error}</small>}</span>
+    <div className="actions">
+      <button className="text-button" aria-label={'Rename ' + category.name}
+        onClick={() => select({ kind: 'category', title: 'Rename category', category })}>Rename</button>
+      <button className="text-button" disabled={request.busy} aria-label={(category.archivedAt ? 'Restore ' : 'Archive ') + category.name}
+        onClick={() => void request.submit('/categories/' + category.id, 'PATCH',
+          { version: category.version, archived: !category.archivedAt }, changed)}>
+        {request.busy ? 'Saving…' : category.archivedAt ? 'Restore' : 'Archive'}
+      </button>
+    </div>
+  </li>;
+}
+
+function CategoryPage({ identity, revision, select, changed }: { identity: Identity; revision: number; select: Select; changed: () => void }) {
+  const result = useRequest<{ items: Category[] }>('/categories', revision);
+  const categoryItems = result.data?.items;
+  return <>
+    <div className="page-heading"><div><h1>Categories</h1><p>Organise income and expenses with categories for your workspace.</p></div>
+      <button className="button primary" onClick={() => select({ kind: 'category', title: 'Add category' })}>+ Add category</button>
+    </div>
+    {categoryItems ? <div className="two-columns">{(['expense', 'income'] as const).map(kind => <section className="panel" key={kind}>
+      <h2>{kindLabels[kind]} categories</h2>
+      <ul className="compact-list">{categoryItems.filter(category => category.kind === kind).map(category =>
+        <CategoryItem key={category.id} category={category} identity={identity} select={select} changed={changed} />)}</ul>
+    </section>)}</div> : <Status error={result.error} retry={result.retry} />}
+  </>;
+}
+
+function LedgerPage({ revision, select }: { revision: number; select: Select }) {
+  const accounts = useRequest<{ items: Account[] }>('/accounts', revision);
+  const categories = useRequest<{ items: Category[] }>('/categories', revision);
+  const [query, setQuery] = useState('');
+  const [filterFailure, setFilterFailure] = useState('');
+  function filter(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    const params = new URLSearchParams();
+    for (const key of ['accountId', 'categoryId', 'kind', 'search', 'includeVoided']) {
+      const value = String(data.get(key) ?? '').trim();
+      if (value) params.set(key, value);
+    }
+    const start = String(data.get('from') ?? '');
+    const end = String(data.get('to') ?? '');
+    if (start && end && start > end) {
+      setFilterFailure('The last date must be on or after the first date.');
+      return;
+    }
+    setFilterFailure('');
+    if (start) params.set('from', dayStart(start));
+    if (end) params.set('to', dayStart(end, true));
+    setQuery(params.toString());
+  }
+  return <>
+    <div className="page-heading"><div><h1>Activity</h1><p>Search and review income, expenses and transfers.</p></div></div>
+    <section className="panel filters">
+      <form onSubmit={filter} onReset={() => { setQuery(''); setFilterFailure(''); }}>
+        <div className="filter-grid">
+          <label>Search<input type="search" name="search" placeholder="Notes, accounts, categories" maxLength={120} /></label>
+          <label>Account<select name="accountId"><option value="">All accounts</option>{accounts.data?.items.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label>
+          <label>Category<select name="categoryId"><option value="">All categories</option>{categories.data?.items.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label>
+          <label>Type<select name="kind"><option value="">All types</option>{transactionKinds.map(kind => <option value={kind} key={kind}>{kindLabels[kind]}</option>)}</select></label>
+          <label>From (IST)<input type="date" name="from" min="2000-01-01" max="2099-12-31" /></label>
+          <label>Through (IST)<input type="date" name="to" min="2000-01-01" max="2099-12-31" /></label>
+        </div>
+        {(accounts.error || categories.error) && <Status error={accounts.error ?? categories.error} retry={() => { accounts.retry(); categories.retry(); }} />}
+        {filterFailure && <p className="error-message" role="alert">{filterFailure}</p>}
+        <div className="filter-bottom">
+          <label className="check"><input type="checkbox" name="includeVoided" value="true" />Include voided</label>
+          <div className="actions"><button type="reset" className="button secondary small">Clear</button><button className="button primary small">Apply filters</button></div>
+        </div>
+      </form>
+    </section>
+    <HistoryResults key={query + ':' + revision} query={query} select={select} />
+  </>;
+}
+
+function HistoryResults({ query, select }: { query: string; select: Select }) {
+  const url = '/transactions?' + query;
+  const result = useRequest<Page<Transaction>>(url);
+  const [extra, setExtra] = useState<Page<Transaction> | null>(null);
+  const [failed, setFailed] = useState('');
+  const [loading, setLoading] = useState(false);
+  const cursor = extra ? extra.nextCursor : result.data?.nextCursor;
+  const items = [...(result.data?.items ?? []), ...(extra?.items ?? [])];
+
+  async function loadMore() {
+    if (!cursor || loading) return;
+    const params = new URLSearchParams(query);
+    params.set('cursor', cursor);
+    setLoading(true);
+    setFailed('');
+    try {
+      const page = await api<Page<Transaction>>('/transactions?' + params);
+      setExtra(current => ({ ...page, items: [...(current?.items ?? []), ...page.items] }));
+    } catch (error) {
+      setFailed(errorMessage(error));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return <section className="panel history-results" aria-label="Transaction results">
+    {result.data ? items.length ? <LedgerRows items={items} onSelect={id => select({ kind: 'transaction', title: 'Transaction details', id })} />
+      : <Empty title="No matching transactions">Change your filters or add a transaction.</Empty>
+      : <Status error={result.error} retry={result.retry} />}
+    {failed && <p role="alert" className="error-message">{failed}</p>}
+    {cursor && <button className="button secondary load-more" disabled={loading} onClick={() => void loadMore()}>{loading ? 'Loading…' : 'Load more'}</button>}
+  </section>;
+}
+
+function Preferences({ identity, update, signOut }: { identity: Identity; update: (showArchivedAccounts: boolean) => void; signOut: () => void }) {
+  const request = useSubmission(identity.csrfToken);
+  const [showArchived, setShowArchived] = useState(identity.showArchivedAccounts);
+  const [notice, setNotice] = useState('');
+  return <>
+    <div className="page-heading"><div><h1>Settings</h1><p>Manage display preferences for your personal workspace.</p></div></div>
+    <section className="panel preferences">
+      <h2>Display preferences</h2>
+      <form className="field-stack" onSubmit={event => {
+        event.preventDefault();
+        setNotice('');
+        void request.submit<{ showArchivedAccounts: boolean }>('/preferences', 'PATCH', { showArchivedAccounts: showArchived },
+          value => { update(value.showArchivedAccounts); setNotice('Preferences saved.'); });
+      }}>
+        <label className="check"><input type="checkbox" checked={showArchived} onChange={event => setShowArchived(event.target.checked)} />Show archived accounts in account lists by default</label>
+        <dl className="detail-list"><dt>Currency</dt><dd>Indian rupee (INR)</dd><dt>Time zone</dt><dd>Asia/Kolkata</dd><dt>Locale</dt><dd>English (India)</dd><dt>Plan</dt><dd>Free</dd></dl>
+        {notice && <p role="status" className="success-message">{notice}</p>}
+        {request.error && <p role="alert" className="error-message">{request.error}</p>}
+        <div className="actions"><button className="button primary" disabled={request.busy}>{request.busy ? 'Saving…' : 'Save preferences'}</button>
+          <button className="button secondary" type="button" onClick={signOut}>Sign out</button></div>
+      </form>
+    </section>
+  </>;
+}
+
+function Operations({ signOut }: { signOut: () => void }) {
+  const info = useRequest<{ counts: Record<string, string>; plans: { code: string; name: string; activeSubscriptions: string }[] }>('/admin/overview');
+  return <main className="wrap demo-page"><div className="page-heading"><div><h1>Operations</h1><p>Workspace and subscription counts.</p></div>
+    <button className="button secondary" onClick={signOut}>Sign out</button></div>
+    {info.data ? <section className="panel"><dl className="detail-list">
+      {Object.entries({ users: 'Users', verifiedUsers: 'Verified users', workspaces: 'Workspaces', activeSessions: 'Active sessions' }).map(([key, label]) =>
+        <div className="detail-pair" key={key}><dt>{label}</dt><dd>{info.data?.counts[key]}</dd></div>)}
+      {info.data.plans.map(plan => <div className="detail-pair" key={plan.code}><dt>{plan.name} subscriptions</dt><dd>{plan.activeSubscriptions}</dd></div>)}
+    </dl></section> : <Status error={info.error} retry={info.retry} />}
+  </main>;
+}
+
+export function Workspace() {
+  const [auth, setAuth] = useState<{ identity: Identity; posting: PostingAttempts | null } | null>(null);
+  const identity = auth?.identity;
+  const posting = auth?.posting;
+  const [failure, setFailure] = useState('');
+  const [logoutFailure, setLogoutFailure] = useState('');
+  const [check, setCheck] = useState(0);
+  const [path, setPath] = useState(window.location.pathname.replace(/\/$/, ''));
+  const [selection, select] = useState<Selection | null>(null);
+  const [revision, setRevision] = useState(0);
+  const { busy, unresolved } = useSyncExternalStore(posting?.subscribe ?? noPostingSubscription,
+    posting?.getSnapshot ?? noPostingSnapshot);
+
+  useLayoutEffect(() => () => posting?.dispose(), [posting]);
+
+  useEffect(() => {
+    const cancel = new AbortController();
+    api<Identity>('/auth/me', { signal: cancel.signal }).then(
+      value => {
+        // Each authenticated workspace owns attempts bound to its server session's CSRF token.
+        if (!cancel.signal.aborted) setAuth({ identity: value, posting: value.isAdmin ? null : postingSession(value.csrfToken) });
+      },
+      error => {
+        if (cancel.signal.aborted) return;
+        if (error instanceof RequestFailure && error.status === 401) window.location.replace('/sign-in');
+        else setFailure(errorMessage(error));
+      },
+    );
+    const pop = () => { setPath(window.location.pathname.replace(/\/$/, '')); select(null); };
+    const expire = () => { setAuth(null); window.location.replace('/sign-in'); };
+    const restore = (event: PageTransitionEvent) => {
+      if (event.persisted) { setAuth(null); select(null); setCheck(value => value + 1); }
+    };
+    window.addEventListener('popstate', pop);
+    window.addEventListener('expenseer-session-expired', expire);
+    window.addEventListener('pageshow', restore);
+    return () => {
+      cancel.abort();
+      window.removeEventListener('popstate', pop);
+      window.removeEventListener('expenseer-session-expired', expire);
+      window.removeEventListener('pageshow', restore);
+    };
+  }, [check]);
+
+  function navigate(to: string) {
+    if (path === to) return;
+    window.history.pushState(null, '', to);
+    select(null);
+    setPath(to);
+    window.scrollTo(0, 0);
+    window.requestAnimationFrame(() => document.getElementById('workspace-main')?.focus({ preventScroll: true }));
+  }
+
+  async function signOut() {
+    if (!identity) return;
+    setLogoutFailure('');
+    try {
+      await api('/auth/logout', { method: 'POST', csrf: identity.csrfToken });
+      posting?.dispose();
+      setAuth(null);
+      select(null);
+      window.location.replace('/sign-in');
+    } catch (error) {
+      setLogoutFailure(errorMessage(error));
+    }
+  }
+
+  if (!identity) return <main className="wrap demo-page"><Brand /><Status error={failure} retry={() => { setFailure(''); setCheck(value => value + 1); }} pending="Opening workspace…" /></main>;
+  if (identity.isAdmin) return <>{logoutFailure && <p role="alert" className="error-message">{logoutFailure}</p>}<Operations signOut={() => void signOut()} /></>;
+
+  const changed = () => setRevision(value => value + 1);
+  const close = () => select(null);
+  const saved = () => { changed(); close(); };
+  function postingSaved() {
+    changed();
+    select(current => current === selection ? null : current);
+  }
+  const submitPosting: SubmitPosting = async request => {
+    const outcome = await posting?.start(request, selection?.kind === 'add' && selection.separate);
+    if (outcome?.kind === 'confirmed') postingSaved();
+    if (outcome?.kind === 'unresolved' && selection?.kind === 'add' && selection.separate) {
+      select(current => current === selection ? { ...selection, separate: false } : current);
+    }
+    return outcome?.kind === 'rejected' ? outcome.message : '';
+  };
+  async function retryPosting(key: string) {
+    if ((await posting?.retry(key))?.kind === 'confirmed') postingSaved();
+  }
+  const retry = (key: string) => { void retryPosting(key); };
+  const modalAttempts = unresolved.filter(attempt => {
+    if (selection?.kind === 'add') return !selection.separate && attempt.path === '/transactions';
+    if (selection?.kind !== 'transaction') return false;
+    const path = '/transactions/' + selection.id;
+    return attempt.path === path || attempt.path === path + '/void';
+  });
+  const active = menu.some(item => item.path === path) ? path : '/app';
+
+  return <div className="workspace">
+    <a className="skip-link" href="#workspace-main">Skip to content</a>
+    <aside className="sidebar">
+      <Brand />
+      <div className="workspace-name"><span className="avatar" aria-hidden="true">{identity.name.slice(0, 1).toUpperCase()}</span><span>{identity.workspaceName}<small>Free workspace</small></span></div>
+      <nav aria-label="Workspace navigation">{menu.map(item => <a key={item.path} href={item.path} aria-current={active === item.path ? 'page' : undefined}
+        onClick={event => {
+          if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) { event.preventDefault(); navigate(item.path); }
+        }}>
+        <span aria-hidden="true">{item.icon}</span>{item.name}</a>)}</nav>
+      <button className="button primary sidebar-add" onClick={() => select({ kind: 'add', title: 'Add transaction' })}><span aria-hidden="true">＋</span> New transaction</button>
+    </aside>
+    <main id="workspace-main" className="workspace-main" tabIndex={-1}>
+      {logoutFailure && <p role="alert" className="error-message">{logoutFailure}</p>}
+      {unresolved.length > 0 && <div className="panel"><PostingRetries attempts={unresolved} busy={busy} retry={retry} /></div>}
+      {active === '/app' && <Overview identity={identity} revision={revision} select={select} navigate={navigate} />}
+      {active === '/app/accounts' && <AccountPage identity={identity} revision={revision} select={select} />}
+      {active === '/app/transactions' && <LedgerPage revision={revision} select={select} />}
+      {active === '/app/categories' && <CategoryPage identity={identity} revision={revision} select={select} changed={changed} />}
+      {active === '/app/preferences' && <Preferences identity={identity} update={showArchivedAccounts =>
+        setAuth(current => current && current.posting === posting
+          ? { ...current, identity: { ...current.identity, showArchivedAccounts } } : current)} signOut={() => void signOut()} />}
+    </main>
+    {selection && <Modal key={selection.kind + ('id' in selection ? selection.id : '')} title={selection.title} onClose={close}>
+      {modalAttempts.length > 0 && <PostingRetries attempts={modalAttempts} busy={busy} retry={retry} />}
+      {selection.kind === 'add' && (modalAttempts.length > 0
+        ? <button className="button primary" disabled={busy} onClick={() => select({ ...selection, separate: true })}>Start a separate transaction</button>
+        : <PostingForm submit={submitPosting} busy={busy} onCreateAccount={() => select({ kind: 'account-form', title: 'Add account' })} />)}
+      {selection.kind === 'account-form' && <AccountForm identity={identity} account={selection.account} done={saved} />}
+      {selection.kind === 'category' && <CategoryForm identity={identity} category={selection.category} done={saved} />}
+      {selection.kind === 'account' && <AccountDetail id={selection.id} identity={identity} select={select} changed={changed} />}
+      {selection.kind === 'transaction' && modalAttempts.length === 0 && <PostingDetail id={selection.id} submit={submitPosting} busy={busy} close={close} />}
+    </Modal>}
+  </div>;
+}
