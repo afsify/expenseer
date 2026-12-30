@@ -109,7 +109,7 @@ test('disposable PostgreSQL and authenticated HTTP qualify manual savings goals'
     const first = await owner();
     const second = await owner();
     const draft = { title: 'Fictional manual goal', target: '15.00', saved: '5.01', targetDate: '2028-02-29' };
-    const post = (body: unknown, auth = first, key = randomUUID()): Options => ({ method: 'POST', auth, body, key });
+    const post = (body: unknown, auth = first, key: string = randomUUID()): Options => ({ method: 'POST', auth, body, key });
     const edit = (body: unknown, auth = first, key = randomUUID()): Options => ({ method: 'PATCH', auth, body, key });
     const list = async (auth: Auth) => (await checked<{ items: Goal[] }>('/goals', 200, { auth })).data.items;
 
