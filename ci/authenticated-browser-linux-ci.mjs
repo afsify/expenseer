@@ -328,6 +328,28 @@ try {
    status:200,attachment:true,privateCache:true,account:true,money:true,noLabel:true,
   });
   pass('label create, attach and remove, and owner CSV attachment via Settings');
+  current='M3 August budget create, overage and update';
+  await nav('/app/budgets','Budgets');
+  const budgetPanel='section[aria-label="Monthly category budgets"]';
+  await fill('input[type=month]','2026-08');
+  await check(s=>[...document.querySelectorAll(s+' select[name=categoryId] option')].some(o=>o.textContent==='Groceries'),
+   'August budget category',budgetPanel);
+  await fill(budgetPanel+' select[name=categoryId]',{text:'Groceries'});
+  await fill(budgetPanel+' form.field-stack input[name=limit]','10.00');
+  await button('Set budget',budgetPanel+' button');
+  await check(s=>{
+   const row=document.querySelector(s+' .detail-list');
+   return [...(row?.querySelectorAll('dd')??[])].map(node=>node.textContent.trim()).join('|')==='₹10.00|₹12.05|₹2.05'
+    && row.textContent.includes('Over budget by');
+  },'created August budget and overage',budgetPanel);
+  await fill(budgetPanel+' form.actions input[name=limit]','15.00');
+  await button('Update budget',budgetPanel+' button');
+  await check(s=>{
+   const row=document.querySelector(s+' .detail-list');
+   return [...(row?.querySelectorAll('dd')??[])].map(node=>node.textContent.trim()).join('|')==='₹15.00|₹12.05|₹2.95'
+    && row.textContent.includes('Remaining');
+  },'updated August budget and remaining balance',budgetPanel);
+  pass('monthly budget create, usage and update through authenticated UI');
   await storage();
   await signOut();
 
@@ -350,19 +372,27 @@ try {
     headers:{'Content-Type':'application/json','X-CSRF-Token':identity.csrfToken},
     body:JSON.stringify({cutoffExclusive:'2026-08-15T00:00:00+05:30',statementBalance:'-20.00'})})).status;
   },accountId),404);
+  current='M3 second owner budget isolation';
+  await nav('/app/budgets','Budgets');
+  await fill('input[type=month]','2026-08');
+  await check(s=>document.querySelector(s)?.textContent.includes('No budgets set for this month.'),
+   'second owner has no August budgets',budgetPanel);
+  assert.equal(await evaluate(s=>document.querySelectorAll(s+' .detail-list').length,budgetPanel),0);
+  pass('second owner cannot see the first owner’s August budget');
   await signOut();
   pass('category report, signed reconciliation, and second-owner isolation');
  } else if(input.stage==='restart'){
   current='persisted sign-in, ledger and preferences';
   await signIn(input.email,input.password);
-  assert.equal(await evaluate(()=>document.querySelectorAll('nav[aria-label="Workspace navigation"] a[href="/app/import"], nav[aria-label="Workspace navigation"] a[href="/app/reports/categories"], nav[aria-label="Workspace navigation"] a[href="/app/reconciliation"]').length),0);
+  assert.equal(await evaluate(()=>document.querySelectorAll('nav[aria-label="Workspace navigation"] a[href="/app/import"], nav[aria-label="Workspace navigation"] a[href="/app/reports/categories"], nav[aria-label="Workspace navigation"] a[href="/app/reconciliation"], nav[aria-label="Workspace navigation"] a[href="/app/budgets"]').length),0);
   assert.deepEqual(await evaluate(async()=>{
    const me=await (await fetch('/api/v1/auth/me')).json();
    const reports=await fetch('/api/v1/reports/categories');
    const csv=await fetch('/api/v1/exports/personal.csv');
+   const budgets=await fetch('/api/v1/budgets?month=2026-08');
    return [Boolean(me.features?.reconciliation),reports.status,Boolean(me.features?.labels),
-    Boolean(me.features?.personalCsv),csv.status];
-  }),[false,404,false,false,404]);
+    Boolean(me.features?.personalCsv),csv.status,Boolean(me.features?.budgets),budgets.status];
+  }),[false,404,false,false,404,false,404]);
   await month();
   await metric('₹180.00','₹30.00');
   await nav('/app/preferences','Settings');

@@ -20,16 +20,17 @@ import { readCategoryReport } from './m2/category-query.ts';
 import { readStatementComparison } from './m2/reconciliation-query.ts';
 import { readPersonalCsv } from './m2/personal-export.ts';
 import { assignmentInput, createLabel, labelInput, readTransactionLabels, setTransactionLabel } from './m2/labels.ts';
+import { budgetInput, budgetQuery, readBudgets, saveBudget } from './m3/budgets.ts';
 
 type Options = { pool: Pool; origin: string; localTest: boolean; staticDirectory?: string; hostedIngressToken?: string;
   enableCsvImport?: boolean; enableCategoryReports?: boolean; enableReconciliation?: boolean; enablePersonalCsv?: boolean;
-  enableLabels?: boolean };
+  enableLabels?: boolean; enableBudgets?: boolean };
 type State = { session?: Session; token?: string; scope?: Scope };
 type Res = Response<unknown, State>;
 const unsafe = (method: string) => !['GET', 'HEAD', 'OPTIONS'].includes(method);
 export function createApp({ pool, origin, localTest, staticDirectory, hostedIngressToken,
   enableCsvImport = false, enableCategoryReports = false, enableReconciliation = false, enablePersonalCsv = false,
-  enableLabels = false }: Options) {
+  enableLabels = false, enableBudgets = false }: Options) {
   const app = express();
   const api = express.Router();
   const auth = express.Router();
@@ -170,6 +171,7 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
       ...(!hosted && enableReconciliation && workspaceId && !isAdmin && plan === 'free' ? { reconciliation: true } : {}),
       ...(!hosted && enablePersonalCsv && workspaceId && !isAdmin && plan === 'free' ? { personalCsv: true } : {}),
       ...(!hosted && enableLabels && workspaceId && !isAdmin && plan === 'free' ? { labels: true } : {}),
+      ...(!hosted && enableBudgets && workspaceId && !isAdmin && plan === 'free' ? { budgets: true } : {}),
     };
     res.json({ name, workspaceName, plan, showArchivedAccounts, csrfToken, isAdmin,
       currency: CURRENCY, locale: LOCALE, timeZone: TIME_ZONE,
@@ -329,6 +331,16 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
       const input = check(assignmentInput, req.body);
       res.json(await command(req, res, 'transaction.label', { transactionId, ...input },
         client => setTransactionLabel(client, scope(res).workspaceId, transactionId, input)));
+    });
+  }
+  if (!hosted && enableBudgets) {
+    privateApi.get('/budgets', async (req, res: Res) => {
+      const { month } = check(budgetQuery, req.query);
+      res.json(await readBudgets(pool, scope(res).workspaceId, month));
+    });
+    privateApi.patch('/budgets', async (req, res: Res) => {
+      const input = check(budgetInput, req.body);
+      res.json(await command(req, res, 'budget.save', input, client => saveBudget(client, scope(res).workspaceId, input)));
     });
   }
   api.use(privateApi);

@@ -38,6 +38,7 @@ const app = createApp({
   enableReconciliation: config.localTest && process.env.EXPENSEER_M2_RECONCILIATION === '1',
   enablePersonalCsv: config.localTest && process.env.EXPENSEER_M2_PERSONAL_CSV === '1',
   enableLabels: config.localTest && process.env.EXPENSEER_M2_LABELS === '1',
+  enableBudgets: config.localTest && process.env.EXPENSEER_M3_BUDGETS === '1',
   staticDirectory: fileURLToPath(new URL('../dist/', import.meta.url)),
 });
 const server = app.listen(config.port, config.host, () => console.log('Expenseer M1 listening at ' + config.origin));

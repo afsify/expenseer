@@ -1,11 +1,11 @@
 # Manual local-synthetic qualification of the assembled Expenseer source.
-name: Expenseer M1 and M2 synthetic qualification
+name: Expenseer M1 through M3 synthetic qualification
 on: workflow_dispatch
 permissions:
   contents: read
 jobs:
   synthetic:
-    if: github.ref_type == 'branch' && github.ref_name == 'm2-export-labels-qualification'
+    if: github.ref_type == 'branch' && github.ref_name == 'm3-monthly-budgets-qualification'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -16,6 +16,7 @@ jobs:
       EXPENSEER_M2_RECONCILIATION: '0'
       EXPENSEER_M2_PERSONAL_CSV: '0'
       EXPENSEER_M2_LABELS: '0'
+      EXPENSEER_M3_BUDGETS: '0'
       VITE_EXPENSEER_M2_CSV_IMPORT: '0'
       VITE_EXPENSEER_M2_CATEGORY_REPORTS: '0'
       VITE_EXPENSEER_M2_RECONCILIATION: '0'
@@ -33,10 +34,10 @@ jobs:
           test "$(node --version)" = v22.23.5
           test "$(id -u)" -ne 0
           test ! -e .env && test ! -L .env
-          printf '%s  %s\n' '7d32de550b2874f0550421a906205ad2ef28b62242c95313414e9e5fdbb7920d' ci/authenticated-browser-linux-ci.mjs | sha256sum --check --status
+          printf '%s  %s\n' '8878b20a2d7ed72a0eb0b2ad3f0f30a2e9aa3528d2d4dc8b10bd7a78f43f6acd' ci/authenticated-browser-linux-ci.mjs | sha256sum --check --status
           browser=$(command -v google-chrome)
           test -x "$(realpath "$browser")"
-      - name: Install locked dependencies and check assembled M1 and M2 source
+      - name: Install locked dependencies and check assembled M1 through M3 source
         id: m1_build
         shell: bash
         run: |
@@ -45,6 +46,7 @@ jobs:
           npm test
           node --experimental-test-isolation=none --test tests/m2-personal-export.test.ts
           node --experimental-test-isolation=none --test tests/m2-csv-format.test.ts tests/m2-csv-resolve.test.ts tests/m2-csv-duplicates.test.ts tests/m2-csv-plan.test.ts tests/m2-csv-review-controller.test.ts tests/m2-category-report.test.ts tests/m2-reconciliation.test.ts tests/m2-integration.test.ts tests/m2-reconciliation-api.test.ts tests/m2-reconciliation-ui.test.ts
+          node --experimental-test-isolation=none --test tests/m3-budgets.test.ts
           npm run typecheck
           npm run lint
           npm run build
@@ -181,6 +183,12 @@ jobs:
           fi
           for count in 'tests 2' 'pass 2' 'fail 0' 'cancelled 0' 'skipped 0'; do grep -Fxq "# $count" "$work/m2-labels.log"; done
           printf '%s\n' 'PASS M2 labels, runtime scope and personal CSV coexistence'
+          if ! TEST_DATABASE_URL="postgres://expenseer_test:$test_db@127.0.0.1:55432/expenseer_test" EXPENSEER_CI_M2_DISPOSABLE=1 node --experimental-test-isolation=none --test tests/m3-budgets-postgres.test.ts >"$work/m3-budgets.log" 2>&1; then
+            grep -E '^# (tests|pass|fail|cancelled|skipped) [0-9]+$' "$work/m3-budgets.log" || true
+            exit 1
+          fi
+          for count in 'tests 1' 'pass 1' 'fail 0' 'cancelled 0' 'skipped 0'; do grep -Fxq "# $count" "$work/m3-budgets.log"; done
+          printf '%s\n' 'PASS M3 PostgreSQL migration, authenticated budget concurrency and workspace isolation'
           unset test_db
           dev_url="postgres://expenseer_dev:$dev@127.0.0.1:55432/expenseer_dev"
           unset dev
@@ -213,6 +221,7 @@ jobs:
           VITE_EXPENSEER_M2_CSV_IMPORT=1 VITE_EXPENSEER_M2_CATEGORY_REPORTS=1 VITE_EXPENSEER_M2_RECONCILIATION=1 ./node_modules/.bin/vite build
           export EXPENSEER_M2_CSV_IMPORT=1 EXPENSEER_M2_CATEGORY_REPORTS=1 EXPENSEER_M2_RECONCILIATION=1
           export EXPENSEER_M2_PERSONAL_CSV=1 EXPENSEER_M2_LABELS=1
+          export EXPENSEER_M3_BUDGETS=1
           start_app
           printf '{"stage":"m2","email":"smoke-desktop-%s@example.test","password":"%s","otherEmail":"smoke-mobile-%s@example.test","otherPassword":"%s"}\n' "$suffix" "$desktop_pw" "$suffix" "$mobile_pw" |
             node ci/authenticated-browser-linux-ci.mjs
