@@ -230,6 +230,9 @@ test('disposable PostgreSQL and authenticated HTTP qualify the upcoming expense 
     assert.equal(identity.features?.expenseForecast, undefined);
     await deny(route, 404, 'not_found', hosted);
   } finally {
+    try {
+      if (server.listening) await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    } finally {
       await pool.end();
     }
   }
