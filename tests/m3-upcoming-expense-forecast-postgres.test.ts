@@ -30,10 +30,10 @@ test('disposable PostgreSQL and authenticated HTTP qualify the upcoming expense 
   const pool = database(url);
   const server = createServer();
   try {
-    const identity = await pool.query(`SELECT current_database() AS database, current_user AS role,
+    const databaseIdentity = await pool.query(`SELECT current_database() AS database, current_user AS role,
       host(inet_server_addr()) AS host, inet_server_port() AS port,
       has_database_privilege(current_user, 'expenseer_dev', 'CONNECT') AS dev_connect`);
-    assert.deepEqual(identity.rows, [{ database: 'expenseer_test', role: 'expenseer_test',
+    assert.deepEqual(databaseIdentity.rows, [{ database: 'expenseer_test', role: 'expenseer_test',
       host: '127.0.0.1', port: 55432, dev_connect: false }]);
 
     const ready = once(server, 'listening');
