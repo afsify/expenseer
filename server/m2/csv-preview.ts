@@ -15,7 +15,7 @@ const input = z.strictObject({
   }),
 });
 // Match the confirm command's snapshot bounds.
-const bounds = { accounts: 1000, categories: 1000, transactions: 5000 };
+const bounds = { accounts: 1000, categories: 1000, transactions: 5000 } as const;
 
 export async function previewCsvImport(pool: Pool, scope: Scope, body: unknown) {
   const { csv, mapping } = check(input, body);

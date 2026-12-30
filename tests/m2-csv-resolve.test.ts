@@ -81,8 +81,8 @@ test('rejects a transfer when distinct names resolve to the same account ID', ()
 });
 
 test('preserves preview validation errors before accessing snapshot references', () => {
-  const unreadable = { get accounts(): readonly Account[] { assert.fail('snapshot accessed'); },
-    get categories(): readonly Category[] { assert.fail('snapshot accessed'); } };
+  const unreadable = { get accounts(): never { return assert.fail('snapshot accessed'); },
+    get categories(): never { return assert.fail('snapshot accessed'); } };
   assert.deepEqual(resolveCsvPreview(csv(row('expense', 'Cash', 'Travel', '', '0.001')), mapping, unreadable),
     { ok: false, stage: 'preview', issues: [{ record: 2, code: 'amount' }] });
 });

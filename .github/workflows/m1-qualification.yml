@@ -34,6 +34,17 @@ jobs:
           printf '%s  %s\n' '8bbe26d16262e98e26fc84fe8b6b55bf4e56ed50e2a1dde4969f42e9aacd5c65' ci/authenticated-browser-linux-ci.mjs | sha256sum --check --status
           browser=$(command -v google-chrome)
           test -x "$(realpath "$browser")"
+      - name: Install locked dependencies and check assembled M1 and M2 source
+        id: m1_build
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          npm test
+          node --experimental-test-isolation=none --test tests/m2-csv-format.test.ts tests/m2-csv-resolve.test.ts tests/m2-csv-duplicates.test.ts tests/m2-csv-plan.test.ts tests/m2-csv-review-controller.test.ts tests/m2-category-report.test.ts tests/m2-reconciliation.test.ts tests/m2-integration.test.ts tests/m2-reconciliation-api.test.ts tests/m2-reconciliation-ui.test.ts
+          npm run typecheck
+          npm run lint
+          npm run build
       - name: Build verified PostgreSQL 17.12 in runner scratch space
         id: pg_build
         shell: bash
@@ -74,17 +85,6 @@ jobs:
           test "$("$bin/postgres" --version)" = 'postgres (PostgreSQL) 17.12'
           printf 'EXPENSEER_PG_BUILD_ROOT=%s\nEXPENSEER_PG_BIN=%s\n' "$pgroot" "$bin" >> "$GITHUB_ENV"
           keep=1
-      - name: Install locked dependencies and check assembled M1 and M2 source
-        id: m1_build
-        shell: bash
-        run: |
-          set -euo pipefail
-          npm ci --no-audit --no-fund
-          npm test
-          node --experimental-test-isolation=none --test tests/m2-csv-format.test.ts tests/m2-csv-resolve.test.ts tests/m2-csv-duplicates.test.ts tests/m2-csv-plan.test.ts tests/m2-csv-review-controller.test.ts tests/m2-category-report.test.ts tests/m2-reconciliation.test.ts tests/m2-integration.test.ts tests/m2-reconciliation-api.test.ts tests/m2-reconciliation-ui.test.ts
-          npm run typecheck
-          npm run lint
-          npm run build
       - name: Qualify disposable PostgreSQL and authenticated browser
         shell: bash
         run: |
