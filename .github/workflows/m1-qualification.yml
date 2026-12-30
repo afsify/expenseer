@@ -25,7 +25,7 @@ jobs:
           test "$(node --version)" = v22.23.5
           test "$(id -u)" -ne 0
           test ! -e .env && test ! -L .env
-          printf '%s  %s\n' 'c972ec53da0075c77687d97851a54573703de1b066f54d93935ff0f670300371' ci/authenticated-browser-linux-ci.mjs | sha256sum --check --status
+          printf '%s  %s\n' 'eb76edff8b77ff43ba3e7f29cc30193940f3073648e2a37ff227fb5e6b1201fa' ci/authenticated-browser-linux-ci.mjs | sha256sum --check --status
           browser=$(command -v google-chrome)
           test -x "$(realpath "$browser")"
       - name: Install locked dependencies and check M1 source

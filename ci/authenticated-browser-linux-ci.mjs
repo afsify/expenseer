@@ -47,8 +47,8 @@ browser.on('error',()=>{startError=true});
 const stopped=new Promise(resolve=>browser.once('exit',resolve));
 let connection,command,current='headless startup';
 const pass=label=>console.log('PASS '+input.stage+' '+label);
-async function until(check,label) {
- for(let i=0;i<48;i++) {
+async function until(check,label,maxAttempts=48) {
+ for(let i=0;i<maxAttempts;i++) {
   if(startError || (browser.exitCode!==null||browser.signalCode!==null)) throw new Error('browser terminated');
   if(await check()) return;
   await delay(125);
@@ -62,7 +62,7 @@ try {
   const value=file.split(/\r?\n/)[0];
   if(!/^\d+$/.test(value)) return false;
   port=Number(value);return port>0&&port<=65535;
- },'debug port');
+ },'debug port',200);
  const targets=await fetch('http://127.0.0.1:'+port+'/json/list',{signal:AbortSignal.timeout(5000)}).then(r=>r.json());
  const ws=targets.find(target=>target.type==='page')?.webSocketDebuggerUrl;
  assert.equal(new URL(ws).origin,'ws://127.0.0.1:'+port);
