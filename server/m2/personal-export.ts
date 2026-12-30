@@ -6,7 +6,7 @@ import type { Scope } from '../model.ts';
 import { loadBoundedImportSnapshot } from './csv-snapshot.ts';
 
 type Snapshot = Extract<Awaited<ReturnType<typeof loadBoundedImportSnapshot>>, { complete: true }>;
-const bounds = { accounts: 1000, categories: 1000, transactions: 5000 };
+const bounds = { accounts: 1000, categories: 1000, transactions: 5000 } as const;
 const columns = [
   'record_type', 'id', 'name', 'kind', 'currency', 'opening_balance_inr', 'balance_inr', 'archived_at',
   'account_id', 'destination_account_id', 'category_id', 'amount_inr', 'occurred_at', 'voided_at', 'notes',
