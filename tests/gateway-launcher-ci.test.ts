@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
@@ -78,6 +78,8 @@ test('actual launcher protects the hosted synthetic ledger through a TLS edge an
     const env: NodeJS.ProcessEnv = { ...process.env, PORT: String(gatewayPort),
       EXPENSEER_GATEWAY_APP_PORT: String(appPort), EXPENSEER_GATEWAY_REVIEW_KEY: reviewKey };
     delete env.EXPENSEER_PREVIEW_INGRESS_TOKEN;
+    delete env.EXPENSEER_CI_PASSWORD_ONE;
+    delete env.EXPENSEER_CI_PASSWORD_TWO;
     child = spawn(process.execPath, ['--experimental-strip-types', 'server/start-gateway.ts'], { env, stdio: 'ignore' });
     for (let attempt = 0; attempt < 40; attempt++) {
       if (child.exitCode !== null || child.signalCode !== null) break;
@@ -141,7 +143,20 @@ test('actual launcher protects the hosted synthetic ledger through a TLS edge an
     assert.equal((await send('/api/v1/health', { authorization }, 'GET', undefined, gatewayPort)).status, 403);
 
     const first = await login(fixture('EXPENSEER_CI_OWNER_ONE'), fixture('EXPENSEER_CI_PASSWORD_ONE'));
-    const account = '/api/v1/accounts/' + fixture('EXPENSEER_CI_ACCOUNT_ONE');
+    const provisioned = process.env.EXPENSEER_CI_PROVISIONED === '1';
+    const writes = { ...first.authenticated, Origin: origin, 'X-CSRF-Token': first.csrf };
+    const mutationHeaders = (key = randomUUID()) => ({ ...writes, 'Idempotency-Key': key });
+    let accountId: string;
+    if (provisioned) {
+      const created = await send('/api/v1/accounts', mutationHeaders(), 'POST',
+        { name: 'Fictional managed cash', kind: 'cash', opening: '0.00' });
+      assert.equal(created.status, 201);
+      accountId = JSON.parse(created.body).id;
+      const renamed = await send('/api/v1/accounts/' + accountId, mutationHeaders(), 'PATCH',
+        { version: 1, name: 'Fictional managed cash renamed' });
+      assert.equal(renamed.status, 200);
+    } else accountId = fixture('EXPENSEER_CI_ACCOUNT_ONE');
+    const account = '/api/v1/accounts/' + accountId;
     assert.equal((await send(account, first.authenticated)).status, 200);
     const input = { showArchivedAccounts: true };
     assert.equal((await send('/api/v1/preferences', { ...first.authenticated, Origin: origin }, 'PATCH', input)).status, 403);
@@ -151,6 +166,45 @@ test('actual launcher protects the hosted synthetic ledger through a TLS edge an
       'X-CSRF-Token': first.csrf }, 'PATCH', input)).status, 200);
     const second = await login(fixture('EXPENSEER_CI_OWNER_TWO'), fixture('EXPENSEER_CI_PASSWORD_TWO'));
     assert.equal((await send(account, second.authenticated)).status, 404);
+    if (provisioned) {
+      const category = await send('/api/v1/categories', mutationHeaders(), 'POST',
+        { name: 'Fictional managed groceries', kind: 'expense' });
+      assert.equal(category.status, 201);
+      const categoryId = JSON.parse(category.body).id;
+      assert.equal((await send('/api/v1/categories/' + categoryId, mutationHeaders(), 'PATCH',
+        { version: 1, name: 'Fictional managed food' })).status, 200);
+      const posting = { kind: 'expense', accountId, categoryId, amount: '12.05',
+        occurredAt: '2026-06-01T12:00:00+05:30', notes: 'Fictional managed expense' };
+      const headers = mutationHeaders();
+      const created = await send('/api/v1/transactions', headers, 'POST', posting);
+      assert.equal(created.status, 201);
+      const item = JSON.parse(created.body);
+      assert.equal(item.amountPaise, '1205');
+      const replay = await send('/api/v1/transactions', headers, 'POST', posting);
+      assert.equal(replay.status, 201);
+      assert.deepEqual(JSON.parse(replay.body), item);
+      const transaction = '/api/v1/transactions/' + item.id;
+      const changed = { version: item.version, transaction: { ...posting, amount: '13.01' } };
+      assert.equal((await send(transaction, { ...second.authenticated, Origin: origin, 'X-CSRF-Token': second.csrf,
+        'Idempotency-Key': randomUUID() }, 'PATCH', changed)).status, 404);
+      const edited = await send(transaction, mutationHeaders(), 'PATCH', changed);
+      assert.equal(edited.status, 200);
+      const edit = JSON.parse(edited.body);
+      assert.equal(edit.amountPaise, '1301');
+      const voided = await send(transaction + '/void', mutationHeaders(), 'POST', { version: edit.version, confirm: true });
+      assert.equal(voided.status, 200);
+      assert.ok(JSON.parse(voided.body).voidedAt);
+      assert.equal(JSON.parse((await send(account, first.authenticated)).body).balancePaise, '0');
+      const destination = await send('/api/v1/accounts', mutationHeaders(), 'POST',
+        { name: 'Fictional managed savings', kind: 'savings', opening: '0.00' });
+      assert.equal(destination.status, 201);
+      const destinationId = JSON.parse(destination.body).id;
+      const transfer = await send('/api/v1/transactions', mutationHeaders(), 'POST',
+        { kind: 'transfer', accountId, destinationId, amount: '2.03', occurredAt: posting.occurredAt, notes: '' });
+      assert.equal(transfer.status, 201);
+      assert.equal(JSON.parse((await send(account, first.authenticated)).body).balancePaise, '-203');
+      assert.equal(JSON.parse((await send('/api/v1/accounts/' + destinationId, first.authenticated)).body).balancePaise, '203');
+    }
     await stop();
     await start();
     const persisted = await send('/api/v1/auth/me', first.authenticated);

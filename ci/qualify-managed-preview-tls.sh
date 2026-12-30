@@ -222,3 +222,95 @@ fi
 for count in 'tests 1' 'pass 1' 'fail 0' 'cancelled 0' 'skipped 0'; do grep -Fxq "# $count" "$work/gateway-test.log"; done
 for port in 4175 4176; do test -z "$(ss -H -ltn "sport = :$port")"; done
 printf '%s\n' 'PASS same-instance gateway launcher, synthetic HTTPS edge, tenant boundary and restart'
+
+stage=managed-provision-fixture
+# The plaintext negative-control cluster is disposable and no longer needed.
+"$bin/pg_ctl" -D "$work/plain" -w -t 15 -m fast stop >/dev/null
+cp -- "$work/tls/server.crt" "$work/plain/server.crt"
+cp -- "$work/tls/server.key" "$work/plain/server.key"
+chmod 600 "$work/plain/server.key"
+"$bin/pg_ctl" -D "$work/plain" -l "$work/provision-cluster.log" -w -t 15 -o "-h 127.0.0.1 -p 55435 -c unix_socket_directories='' -c ssl=on" start >/dev/null
+owner_password=$(secret)
+reviewer_runtime=$(secret)
+admin_provision() {
+  PGSSLMODE=verify-full PGSSLROOTCERT="$work/trusted.pem" PGPASSWORD="$bootstrap" "$bin/psql" -XqAt -v ON_ERROR_STOP=1 -h pg-preview.example.test -p 55435 -U expenseer_ci_bootstrap "$@" 2>>"$work/provision-admin.log"
+}
+admin_provision -d postgres <<SQL
+CREATE ROLE expenseer_preview_owner LOGIN PASSWORD '$owner_password';
+CREATE ROLE expenseer_preview_runtime LOGIN PASSWORD '$reviewer_runtime';
+CREATE DATABASE expenseer_preview OWNER expenseer_preview_owner;
+REVOKE ALL ON DATABASE expenseer_preview FROM PUBLIC;
+SQL
+admin_provision -d expenseer_preview -c 'REVOKE CREATE ON SCHEMA public FROM PUBLIC'
+
+export EXPENSEER_CI_OWNER_ONE=expenseer-reviewer-1@example.test EXPENSEER_CI_OWNER_TWO=expenseer-reviewer-2@example.test
+export EXPENSEER_CI_PASSWORD_ONE="$(secret)" EXPENSEER_CI_PASSWORD_TWO="$(secret)"
+export EXPENSEER_PREVIEW_PG_PORT=55435
+provision() (
+  unset EXPENSEER_PREVIEW_PG_PASSWORD
+  export EXPENSEER_PROVISION_PREVIEW=fictional-only EXPENSEER_PREVIEW_PG_USER=expenseer_preview_owner
+  export EXPENSEER_PREVIEW_OWNER_PASSWORD="$owner_password"
+  export EXPENSEER_PREVIEW_REVIEWER_ONE_PASSWORD="$1" EXPENSEER_PREVIEW_REVIEWER_TWO_PASSWORD="$EXPENSEER_CI_PASSWORD_TWO"
+  node --experimental-strip-types server/provision-managed-preview.ts >"$work/provision-cli.log" 2>&1
+)
+expect_provision_hold() {
+  local code=0
+  provision "$1" || code=$?
+  test "$code" = 1
+  grep -Fxq 'Managed preview provisioning held. Verify the dedicated database, role grants and synthetic fixture inputs.' "$work/provision-cli.log"
+}
+stage=managed-provision-tls-negatives
+EXPENSEER_PREVIEW_PG_HOST=wrong-preview.example.test expect_provision_hold "$EXPENSEER_CI_PASSWORD_ONE"
+EXPENSEER_PREVIEW_PG_CA_PEM="$EXPENSEER_CI_OTHER_CA_PEM" expect_provision_hold "$EXPENSEER_CI_PASSWORD_ONE"
+test "$(admin_provision -d expenseer_preview -c "SELECT to_regclass('public.users') IS NULL")" = t
+
+stage=managed-provision-first-and-repeat
+provision "$EXPENSEER_CI_PASSWORD_ONE"
+fixture_ids() {
+  admin_provision -d expenseer_preview -c "SELECT string_agg(u.id::text || ':' || m.workspace_id::text, ',' ORDER BY u.email) FROM users u JOIN memberships m ON m.user_id = u.id WHERE u.verified_at IS NOT NULL AND m.role = 'owner'"
+}
+initial=$(fixture_ids)
+[[ "$initial" =~ ^[a-f0-9-]{36}:[a-f0-9-]{36},[a-f0-9-]{36}:[a-f0-9-]{36}$ ]]
+test "$(admin_provision -d expenseer_preview -c 'SELECT count(DISTINCT workspace_id) FROM memberships')" = 2
+provision "$EXPENSEER_CI_PASSWORD_ONE"
+test "$(fixture_ids)" = "$initial"
+test "$(admin_provision -d expenseer_preview -c 'SELECT count(*) FROM expenseer_migrations')" = 2
+
+stage=managed-provision-recovery
+# Simulate an interrupted verification on the runner's second fictional user.
+admin_provision -d expenseer_preview -c "UPDATE users SET verified_at = NULL WHERE email = 'expenseer-reviewer-2@example.test'"
+provision "$EXPENSEER_CI_PASSWORD_ONE"
+test "$(fixture_ids)" = "$initial"
+test "$(admin_provision -d expenseer_preview -c 'SELECT count(*) FROM local_auth_tokens')" = 0
+
+stage=managed-provision-foreign-inputs
+expect_provision_hold "$(secret)"
+test "$(fixture_ids)" = "$initial"
+admin_provision -d expenseer_preview -c "INSERT INTO users (id, email, name, password_hash) VALUES ('aaaaaaaa-0000-4000-8000-000000000099', 'foreign-fixture@example.test', 'Fictional foreign user', 'invalid fixture hash')"
+expect_provision_hold "$EXPENSEER_CI_PASSWORD_ONE"
+admin_provision -d expenseer_preview -c "DELETE FROM users WHERE id = 'aaaaaaaa-0000-4000-8000-000000000099' AND email = 'foreign-fixture@example.test'"
+admin_provision -d postgres -c 'ALTER ROLE expenseer_preview_runtime CREATEDB'
+expect_provision_hold "$EXPENSEER_CI_PASSWORD_ONE"
+admin_provision -d postgres -c 'ALTER ROLE expenseer_preview_runtime NOCREATEDB'
+test "$(fixture_ids)" = "$initial"
+
+stage=managed-runtime-privilege-negatives
+runtime_sql() {
+  PGSSLMODE=verify-full PGSSLROOTCERT="$work/trusted.pem" PGPASSWORD="$reviewer_runtime" "$bin/psql" -XqAt -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -h pg-preview.example.test -p 55435 -U expenseer_preview_runtime -d expenseer_preview "$@"
+}
+for sql in 'CREATE TABLE public.must_fail (id integer)' 'SELECT token_hash FROM local_auth_tokens' "UPDATE users SET password_hash = 'no' WHERE false"; do
+  if runtime_sql -c "$sql" >"$work/runtime-denial.log" 2>&1; then exit 1; fi
+  grep -Fq '42501' "$work/runtime-denial.log"
+done
+test "$(runtime_sql -c 'SELECT count(*) FROM expenseer_migrations')" = 2
+unset owner_password
+export EXPENSEER_PREVIEW_PG_PASSWORD="$reviewer_runtime" EXPENSEER_CI_PROVISIONED=1
+unset EXPENSEER_CI_ACCOUNT_ONE
+stage=managed-provisioned-gateway
+if ! timeout --signal=TERM --kill-after=10s 75s node --experimental-test-isolation=none --test tests/gateway-launcher-ci.test.ts >"$work/provisioned-gateway.log" 2>&1; then
+  grep -E '^# (tests|pass|fail|cancelled|skipped) [0-9]+$' "$work/provisioned-gateway.log" || true
+  exit 1
+fi
+for count in 'tests 1' 'pass 1' 'fail 0' 'cancelled 0' 'skipped 0'; do grep -Fxq "# $count" "$work/provisioned-gateway.log"; done
+for port in 4175 4176; do test -z "$(ss -H -ltn "sport = :$port")"; done
+printf '%s\n' 'PASS managed provisioner first run, repeat and verification recovery, denial cases, and authenticated ledger writes'
