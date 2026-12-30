@@ -97,6 +97,7 @@ function loadManagedDatabase(env: NodeJS.ProcessEnv): ManagedPreviewDatabase {
   }
   const password = () => {
     const secret = env.EXPENSEER_PREVIEW_PG_PASSWORD;
+    // eslint-disable-next-line no-control-regex -- Reject control characters in the managed database password.
     if (!secret || secret.length > 4096 || /[\u0000-\u001f\u007f]/.test(secret)) {
       throw new Error('Supply the managed PostgreSQL password separately.');
     }
@@ -120,6 +121,7 @@ function managedCa(raw: string | undefined): readonly string[] {
 }
 
 function parsePreviewUrl(raw: string | undefined, message: string): URL {
+  // eslint-disable-next-line no-control-regex -- Reject controls and spaces before URL parsing can normalize them.
   if (!raw || /[\u0000-\u0020\u007f]/.test(raw)) throw new Error(message);
   try {
     return new URL(raw);
