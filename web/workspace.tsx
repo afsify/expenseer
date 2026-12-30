@@ -23,6 +23,7 @@ import { RecurringReminders } from './m3/RecurringReminders.tsx';
 import { TransactionTemplates } from './m3/TransactionTemplates.tsx';
 import { ExpenseForecast } from './m3/ExpenseForecast.tsx';
 import type { TemplateDraft } from '../shared/transaction-templates.ts';
+import type { CloneDraft } from './transaction-clone.ts';
 import { reconciliationMenuItem } from './m2/reconciliation-controller.ts';
 
 const menu = [
@@ -32,7 +33,7 @@ const menu = [
 ] as const;
 
 type Selection =
-  | { kind: 'add'; title: string; separate?: boolean; draft?: TemplateDraft }
+  | { kind: 'add'; title: string; separate?: boolean; draft?: TemplateDraft; clone?: CloneDraft }
   | { kind: 'account-form'; title: string; account?: Account }
   | { kind: 'account'; title: string; id: string }
   | { kind: 'category'; title: string; category?: Category }
@@ -296,6 +297,7 @@ export function Workspace({ enableCsvImport = false, enableCategoryReports = fal
   const [auth, setAuth] = useState<{ identity: WorkspaceIdentity; posting: PostingAttempts | null } | null>(null);
   const identity = auth?.identity;
   const posting = auth?.posting;
+  const [cloneSession, setCloneSession] = useState<PostingAttempts | null>(null);
   const [failure, setFailure] = useState('');
   const [logoutFailure, setLogoutFailure] = useState('');
   const [check, setCheck] = useState(0);
@@ -306,6 +308,18 @@ export function Workspace({ enableCsvImport = false, enableCategoryReports = fal
     posting?.getSnapshot ?? noPostingSnapshot);
 
   useLayoutEffect(() => () => posting?.dispose(), [posting]);
+
+  useEffect(() => {
+    if (!posting || import.meta.env.VITE_EXPENSEER_M3_TRANSACTION_CLONE !== '1') return;
+    const controller = new AbortController();
+    void api<{ syntheticCodes: boolean }>('/auth/local-mode', { signal: controller.signal }).then(
+      mode => {
+        if (!controller.signal.aborted && mode.syntheticCodes === true) setCloneSession(posting);
+      },
+      () => undefined,
+    );
+    return () => controller.abort();
+  }, [posting]);
 
   useEffect(() => {
     const cancel = new AbortController();
@@ -453,12 +467,13 @@ export function Workspace({ enableCsvImport = false, enableCategoryReports = fal
       {modalAttempts.length > 0 && <PostingRetries attempts={modalAttempts} busy={busy} retry={retry} />}
       {selection.kind === 'add' && (modalAttempts.length > 0
         ? <button className="button primary" disabled={busy} onClick={() => select({ ...selection, separate: true })}>Start a separate transaction</button>
-        : <PostingForm draft={selection.draft} key={selection.draft?.id} submit={submitPosting} busy={busy} onCreateAccount={() => select({ kind: 'account-form', title: 'Add account' })} />)}
+        : <PostingForm draft={selection.draft} clone={selection.clone} onCancelClone={close} key={selection.draft?.id} submit={submitPosting} busy={busy} onCreateAccount={() => select({ kind: 'account-form', title: 'Add account' })} />)}
       {selection.kind === 'account-form' && <AccountForm identity={identity} account={selection.account} done={saved} />}
       {selection.kind === 'category' && <CategoryForm identity={identity} category={selection.category} done={saved} />}
       {selection.kind === 'account' && <AccountDetail id={selection.id} identity={identity} select={select} changed={changed} />}
       {selection.kind === 'transaction' && modalAttempts.length === 0 && <PostingDetail id={selection.id}
         submit={submitPosting} busy={busy} close={close} revision={revision}
+        onClone={cloneSession === posting && posting ? clone => select({ kind: 'add', title: 'Review cloned transaction draft', clone }) : undefined}
         labels={identity.features?.labels === true && <TransactionLabelEditor transactionId={selection.id}
           csrf={identity.csrfToken} revision={revision} changed={changed} />} />}
     </Modal>}

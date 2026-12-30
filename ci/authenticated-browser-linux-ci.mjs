@@ -612,6 +612,169 @@ try {
   await check(visibleForecast,'90-day late plan and exact total','Upcoming',null,'Fictional late forecast plan · Planned payment · ₹2.10','₹12.15',fixture.late);
   assert.equal(await evaluate(()=>document.querySelector('section[aria-label=Upcoming]').innerText.includes('Fictional overdue forecast reminder')),false);
   pass('owner forecast shows exact IST due groups, overdue separation and 30/60/90 horizons');
+  current='M3 clone draft isolation, explicit save and normal retry';
+  const cloneFixture=await evaluate(async()=>{
+   const me=await (await fetch('/api/v1/auth/me')).json();
+   const accounts=(await (await fetch('/api/v1/accounts')).json()).items;
+   const categories=(await (await fetch('/api/v1/categories')).json()).items;
+   const account=accounts.find(item=>item.name==='Smoke Cash'&&!item.archivedAt);
+   const destination=accounts.find(item=>item.name==='Smoke Savings'&&!item.archivedAt);
+   const salary=categories.find(item=>item.name==='Salary'&&item.kind==='income'&&!item.archivedAt);
+   if(!account||!destination||!salary) throw new Error('Missing fictional clone fixture references');
+   async function write(path,method,data,status){
+    const key=crypto.randomUUID();
+    const response=await fetch('/api/v1'+path,{method,headers:{'Content-Type':'application/json',
+     'X-CSRF-Token':me.csrfToken,'Idempotency-Key':key},body:JSON.stringify(data)});
+    if(response.status!==status) throw new Error('Unexpected fictional clone fixture status');
+    return {body:await response.json(),key};
+   }
+   const category=(await write('/categories','POST',{name:'Fictional clone expense category',kind:'expense'},201)).body;
+   const entry={accountId:account.id,occurredAt:'2000-01-15T11:00:00+05:30'};
+   const income=await write('/transactions','POST',{...entry,kind:'income',categoryId:salary.id,amount:'13.07',notes:'Fictional clone source income'},201);
+   const expense=(await write('/transactions','POST',{...entry,kind:'expense',categoryId:category.id,amount:'2.03',notes:'Fictional clone source expense'},201)).body;
+   const transfer=(await write('/transactions','POST',{...entry,kind:'transfer',destinationId:destination.id,amount:'1.02',notes:'Fictional clone source transfer'},201)).body;
+   const voided=(await write('/transactions','POST',{...entry,kind:'expense',categoryId:category.id,amount:'1.01',notes:'Fictional clone source void'},201)).body;
+   await write('/transactions/'+voided.id+'/void','POST',{version:voided.version,confirm:true},200);
+   const label=(await write('/labels','POST',{name:'Fictional clone source label'},201)).body;
+   await write('/transactions/'+income.body.id+'/labels','PATCH',{labelId:label.id,version:income.body.version,attached:true},200);
+   const source=await (await fetch('/api/v1/transactions/'+income.body.id)).json();
+   const labels=await (await fetch('/api/v1/transactions/'+income.body.id+'/labels')).json();
+   return {source,sourceKey:income.key,sourceLabels:labels,expense,transfer,voided,category,labelId:label.id};
+  });
+  assert.ok(cloneFixture.sourceLabels.labels.some(label=>label.id===cloneFixture.labelId&&label.attached));
+  await evaluate(()=>{
+   const upstream=window.fetch.bind(window);
+   window.cloneWrites=[];
+   window.cloneLoseNext=false;
+   window.fetch=async(resource,options)=>{
+    const response=await upstream(resource,options);
+    if(resource==='/api/v1/transactions'&&options?.method==='POST'){
+     const entry={status:response.status,key:new Headers(options.headers).get('Idempotency-Key'),body:JSON.parse(options.body)};
+     if(response.status===201) entry.id=(await response.clone().json()).id;
+     window.cloneWrites.push(entry);
+     if(response.status===201&&window.cloneLoseNext){
+      window.cloneLoseNext=false;
+      throw new TypeError('Fictional clone response lost after commit');
+     }
+    }
+    return response;
+   };
+  });
+  await nav('/app/transactions','Activity');
+  async function chooseCloneSource(note,includeVoided=false){
+   await fill('input[name=search]',note);
+   if(includeVoided&&!await evaluate(()=>document.querySelector('input[name=includeVoided]').checked)){
+    await click('input[name=includeVoided]');
+   }
+   await button('Apply filters');
+   await button(note,'.history-results .ledger-row');
+   await check(()=>document.querySelector('dialog[open] .detail-value')?.getClientRects().length,'visible clone source details');
+  }
+  function visibleCloneDraft(kind,amount,account,category,note){
+   const dialog=document.querySelector('dialog[open]');
+   if(!dialog?.getClientRects().length||dialog.closest('[hidden]')||getComputedStyle(dialog).visibility!=='visible') return false;
+   return dialog.querySelector('input[name=kind]:checked')?.closest('label')?.textContent.trim()===kind
+    && dialog.querySelector('input[name=amount]')?.value===amount
+    && dialog.querySelector('select[name=accountId]')?.selectedOptions[0]?.textContent===account
+    && dialog.querySelector('select[name=categoryId]')?.selectedOptions[0]?.textContent===category
+    && dialog.querySelector('textarea[name=notes]')?.value===note
+    && [...dialog.querySelectorAll('button')].some(node=>node.getClientRects().length&&node.innerText.trim()==='Cancel draft');
+  }
+  const istDay=()=>evaluate(()=>{
+   const parts=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'})
+    .formatToParts(new Date());
+   return ['year','month','day'].map(key=>parts.find(part=>part.type===key).value).join('-');
+  });
+  async function financialCloneSnapshot(month,accountId){
+   return evaluate(async (month,accountId)=>{
+    const [dashboard,account]=await Promise.all([fetch('/api/v1/dashboard?month='+month),fetch('/api/v1/accounts/'+accountId)]);
+    const d=await dashboard.json(), a=await account.json();
+    return [dashboard.status,account.status,d.incomePaise,d.expensesPaise,d.netFlowPaise,a.balancePaise];
+   },month,accountId);
+  }
+  async function searchClonePostings(note){
+   return evaluate(async note=>{
+    const response=await fetch('/api/v1/transactions?search='+encodeURIComponent(note));
+    const body=await response.json();
+    return [response.status,body.items?.map(item=>item.id).sort()];
+   },note);
+  }
+
+  await chooseCloneSource(cloneFixture.expense.notes);
+  await button('Clone as draft','dialog[open] button');
+  await check(visibleCloneDraft,'visible expense draft copies exact fields',
+   'Expense','2.03','Smoke Cash','Fictional clone expense category',cloneFixture.expense.notes);
+  await button('Cancel draft','dialog[open] button');
+  await noDialog();
+  assert.deepEqual(await evaluate(()=>window.cloneWrites),[]);
+  assert.deepEqual(await searchClonePostings(cloneFixture.expense.notes),[200,[cloneFixture.expense.id]]);
+
+  await chooseCloneSource(cloneFixture.source.notes);
+  const referenceDay=await istDay();
+  await button('Clone as draft','dialog[open] button');
+  await check(visibleCloneDraft,'visible income draft copies exact fields','Income','13.07','Smoke Cash','Salary',cloneFixture.source.notes);
+  const draftDate=await evaluate(()=>document.querySelector('dialog[open] input[name=occurredAt]').value);
+  assert.ok([referenceDay,await istDay()].includes(draftDate.slice(0,10)));
+  assert.notEqual(draftDate.slice(0,10),'2000-01-15');
+  assert.equal(await evaluate(()=>document.querySelector('dialog[open] section[aria-label="Transaction labels"]')===null),true);
+  assert.deepEqual(await evaluate(()=>window.cloneWrites),[]);
+  const accountId=cloneFixture.source.accountId, monthOfClone=draftDate.slice(0,7);
+  const beforeClone=await financialCloneSnapshot(monthOfClone,accountId);
+  assert.deepEqual(beforeClone.slice(0,2),[200,200]);
+  await evaluate(()=>{window.cloneLoseNext=true;});
+  await button('Save transaction','dialog[open] button[type=submit]');
+  await button('Retry original request','dialog[open] button');
+  await noDialog();
+  const cloneWrites=await evaluate(()=>window.cloneWrites);
+  assert.equal(cloneWrites.length,2);
+  assert.deepEqual(cloneWrites[1],cloneWrites[0]);
+  const cloneWrite=cloneWrites[0];
+  assert.equal(cloneWrite.status,201);
+  assert.match(cloneWrite.key,/^[a-f0-9-]{36}$/);
+  assert.match(cloneWrite.id,/^[a-f0-9-]{36}$/);
+  assert.notEqual(cloneWrite.key,cloneFixture.sourceKey);
+  assert.notEqual(cloneWrite.id,cloneFixture.source.id);
+  assert.deepEqual(cloneWrite.body,{kind:'income',accountId,categoryId:cloneFixture.source.categoryId,
+   amount:'13.07',occurredAt:draftDate+':00+05:30',notes:cloneFixture.source.notes});
+  assert.deepEqual(await searchClonePostings(cloneFixture.source.notes),[200,[cloneFixture.source.id,cloneWrite.id].sort()]);
+  const afterClone=await financialCloneSnapshot(monthOfClone,accountId);
+  assert.deepEqual(afterClone,[200,200,(BigInt(beforeClone[2])+1307n).toString(),beforeClone[3],
+   (BigInt(beforeClone[4])+1307n).toString(),(BigInt(beforeClone[5])+1307n).toString()]);
+  assert.deepEqual(await evaluate(async (source,created)=>{
+   const paths=['/transactions/'+source,'/transactions/'+source+'/labels','/transactions/'+created+'/labels'];
+   const responses=await Promise.all(paths.map(path=>fetch('/api/v1'+path)));
+   const [original,oldLabels,newLabels]=await Promise.all(responses.map(response=>response.json()));
+   return [responses.map(response=>response.status),original,oldLabels,newLabels.labels.filter(label=>label.attached)];
+  },cloneFixture.source.id,cloneWrite.id),[[200,200,200],cloneFixture.source,cloneFixture.sourceLabels,[]]);
+
+  current='M3 archived reference, transfer and voided source clone guards';
+  await chooseCloneSource(cloneFixture.expense.notes);
+  assert.equal(await evaluate(async category=>{
+   const me=await (await fetch('/api/v1/auth/me')).json();
+   return (await fetch('/api/v1/categories/'+category.id,{method:'PATCH',
+    headers:{'Content-Type':'application/json','X-CSRF-Token':me.csrfToken,'Idempotency-Key':crypto.randomUUID()},
+    body:JSON.stringify({version:category.version,archived:true})})).status;
+  },cloneFixture.category),200);
+  await button('Clone as draft','dialog[open] button');
+  await check(()=>[...document.querySelectorAll('dialog[open] [role=alert]')].some(node=>node.getClientRects().length
+   &&!node.closest('[hidden]')&&getComputedStyle(node).visibility==='visible'
+   &&node.innerText.includes('original account or category changed')),'visible archived reference refusal');
+  assert.equal(await evaluate(()=>document.querySelector('dialog[open] form button[type=submit]')===null),true);
+  await button('Cancel draft','dialog[open] button');
+  await noDialog();
+  await chooseCloneSource(cloneFixture.transfer.notes);
+  await check(()=>[...document.querySelectorAll('dialog[open] p')].some(node=>node.getClientRects().length
+   &&!node.closest('[hidden]')&&getComputedStyle(node).visibility==='visible'
+   &&node.innerText.includes('Cloning is unavailable for transfers')),'visible transfer refusal');
+  await click('dialog [aria-label="Close dialog"]');
+  await noDialog();
+  await chooseCloneSource(cloneFixture.voided.notes,true);
+  assert.equal(await evaluate(()=>[...document.querySelectorAll('dialog[open] button')].some(node=>node.innerText==='Clone as draft')),false);
+  await click('dialog [aria-label="Close dialog"]');
+  await noDialog();
+  assert.equal(await evaluate(()=>window.cloneWrites.length),2);
+  assert.deepEqual(await financialCloneSnapshot(monthOfClone,accountId),afterClone);
+  pass('clone keeps source and labels, cancels without POST, posts once by same-key retry, and refuses archived, transfer and voided sources');
   await storage();
   await signOut();
 
@@ -707,6 +870,19 @@ try {
    return [response.status,body.upcoming?.dates.length,body.overdue?.dates.length];
   }),[200,0,0]);
   pass('second owner cannot read the first owner’s upcoming or overdue items');
+  current='M3 second owner clone source isolation';
+  await nav('/app/transactions','Activity');
+  await fill('input[name=search]',cloneFixture.source.notes);
+  await button('Apply filters');
+  await check(()=>[...document.querySelectorAll('.history-results .state')].some(node=>node.getClientRects().length
+   &&!node.closest('[hidden]')&&getComputedStyle(node).visibility==='visible'
+   &&node.innerText.includes('No matching transactions')),'visible empty history for foreign clone source');
+  assert.deepEqual(await evaluate(async (source,created)=>{
+   const results=await Promise.all([source,created].map(id=>fetch('/api/v1/transactions/'+id)));
+   return results.map(response=>response.status);
+  },cloneFixture.source.id,cloneWrite.id),[404,404]);
+  assert.deepEqual(await searchClonePostings(cloneFixture.source.notes),[200,[]]);
+  pass('second owner cannot open source or cloned transaction');
   await signOut();
   pass('category report, signed reconciliation, and second-owner isolation');
  } else if(input.stage==='restart'){
@@ -739,6 +915,13 @@ try {
   await click('input[name=includeVoided]');
   await button('Apply filters');
   await check(()=>[...document.querySelectorAll('.ledger-row')].some(e=>e.textContent.includes('Browser transfer')&&e.textContent.includes('Voided')&&e.textContent.includes('35.00')),'edited and voided transfer after restart');
+  await fill('input[name=search]','Browser income');
+  await button('Apply filters');
+  await button('Browser income','.history-results .ledger-row');
+  await check(()=>document.querySelector('dialog[open] .detail-value')?.getClientRects().length,'visible income detail with clone disabled');
+  assert.equal(await evaluate(()=>[...document.querySelectorAll('dialog[open] button')].some(node=>node.innerText==='Clone as draft')),false);
+  await click('dialog [aria-label="Close dialog"]');
+  await noDialog();
   await storage();
   await signOut();
   pass('app restart preserved ledger, archived account and preference');

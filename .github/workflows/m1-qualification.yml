@@ -5,7 +5,7 @@ permissions:
   contents: read
 jobs:
   synthetic:
-    if: github.ref_type == 'branch' && github.ref_name == 'm3-upcoming-expense-forecast-qualification'
+    if: github.ref_type == 'branch' && github.ref_name == 'm3-transaction-clone-qualification'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -25,6 +25,7 @@ jobs:
       VITE_EXPENSEER_M2_CSV_IMPORT: '0'
       VITE_EXPENSEER_M2_CATEGORY_REPORTS: '0'
       VITE_EXPENSEER_M2_RECONCILIATION: '0'
+      VITE_EXPENSEER_M3_TRANSACTION_CLONE: '0'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -39,7 +40,7 @@ jobs:
           test "$(node --version)" = v22.23.5
           test "$(id -u)" -ne 0
           test ! -e .env && test ! -L .env
-          printf '%s  %s\n' 'c320e00987795e9e4c0cb2ccee84c628de8ce4018552f1de369ea507d019d1ef' ci/authenticated-browser-linux-ci.mjs | sha256sum --check --status
+          printf '%s  %s\n' 'f3da9b10ec8309d18288fd336c874a14b98e9987105b66109f0eb05e770ec06f' ci/authenticated-browser-linux-ci.mjs | sha256sum --check --status
           browser=$(command -v google-chrome)
           test -x "$(realpath "$browser")"
       - name: Install locked dependencies and check assembled M1 through M3 source
@@ -57,6 +58,7 @@ jobs:
           node --experimental-test-isolation=none --test tests/m3-recurring-reminders.test.ts
           node --experimental-test-isolation=none --test tests/m3-transaction-templates.test.ts
           node --experimental-test-isolation=none --test tests/m3-upcoming-expense-forecast.test.ts
+          node --experimental-test-isolation=none --test tests/m3-transaction-clone.test.ts
           npm run typecheck
           npm run lint
           npm run build
@@ -258,7 +260,7 @@ jobs:
           start_app
           smoke restart desktop "$desktop_pw"
           stop_app
-          VITE_EXPENSEER_M2_CSV_IMPORT=1 VITE_EXPENSEER_M2_CATEGORY_REPORTS=1 VITE_EXPENSEER_M2_RECONCILIATION=1 ./node_modules/.bin/vite build
+          VITE_EXPENSEER_M2_CSV_IMPORT=1 VITE_EXPENSEER_M2_CATEGORY_REPORTS=1 VITE_EXPENSEER_M2_RECONCILIATION=1 VITE_EXPENSEER_M3_TRANSACTION_CLONE=1 ./node_modules/.bin/vite build
           export EXPENSEER_M2_CSV_IMPORT=1 EXPENSEER_M2_CATEGORY_REPORTS=1 EXPENSEER_M2_RECONCILIATION=1
           export EXPENSEER_M2_PERSONAL_CSV=1 EXPENSEER_M2_LABELS=1
           export EXPENSEER_M3_BUDGETS=1
