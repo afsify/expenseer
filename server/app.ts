@@ -24,16 +24,18 @@ import { budgetInput, budgetQuery, readBudgets, saveBudget } from './m3/budgets.
 import { archiveGoal, createGoal, goalArchive, goalEdit, goalInput, readGoals, updateGoal } from './m3/goals.ts';
 import { closePlannedPayment, createPlannedPayment, plannedPaymentClose, plannedPaymentEdit,
   plannedPaymentInput, readPlannedPayments, updatePlannedPayment } from './m3/planned-payments.ts';
+import { archiveReminder, completeReminder, createReminder, readReminders, reminderArchive,
+  reminderComplete, reminderInput } from './m3/recurring-reminders.ts';
 
 type Options = { pool: Pool; origin: string; localTest: boolean; staticDirectory?: string; hostedIngressToken?: string;
   enableCsvImport?: boolean; enableCategoryReports?: boolean; enableReconciliation?: boolean; enablePersonalCsv?: boolean;
-  enableLabels?: boolean; enableBudgets?: boolean; enableGoals?: boolean; enablePlannedPayments?: boolean };
+  enableLabels?: boolean; enableBudgets?: boolean; enableGoals?: boolean; enablePlannedPayments?: boolean; enableRecurringReminders?: boolean };
 type State = { session?: Session; token?: string; scope?: Scope };
 type Res = Response<unknown, State>;
 const unsafe = (method: string) => !['GET', 'HEAD', 'OPTIONS'].includes(method);
 export function createApp({ pool, origin, localTest, staticDirectory, hostedIngressToken,
   enableCsvImport = false, enableCategoryReports = false, enableReconciliation = false, enablePersonalCsv = false,
-  enableLabels = false, enableBudgets = false, enableGoals = false, enablePlannedPayments = false }: Options) {
+  enableLabels = false, enableBudgets = false, enableGoals = false, enablePlannedPayments = false, enableRecurringReminders = false }: Options) {
   const app = express();
   const api = express.Router();
   const auth = express.Router();
@@ -177,6 +179,7 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
       ...(!hosted && enableBudgets && workspaceId && !isAdmin && plan === 'free' ? { budgets: true } : {}),
       ...(!hosted && localTest && enableGoals && workspaceId && !isAdmin && plan === 'free' ? { goals: true } : {}),
       ...(!hosted && localTest && enablePlannedPayments && workspaceId && !isAdmin && plan === 'free' ? { plannedPayments: true } : {}),
+      ...(!hosted && localTest && enableRecurringReminders && workspaceId && !isAdmin && plan === 'free' ? { recurringReminders: true } : {}),
     };
     res.json({ name, workspaceName, plan, showArchivedAccounts, csrfToken, isAdmin,
       currency: CURRENCY, locale: LOCALE, timeZone: TIME_ZONE,
@@ -390,6 +393,28 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
       const input = check(plannedPaymentClose, req.body);
       res.json(await command(req, res, 'plan.close', { planId, ...input },
         client => closePlannedPayment(client, scope(res).workspaceId, planId, input)));
+    });
+  }
+  if (!hosted && localTest && enableRecurringReminders) {
+    privateApi.get('/recurring-reminders', async (_req, res: Res) => {
+      res.json(await readReminders(pool, scope(res).workspaceId));
+    });
+    privateApi.post('/recurring-reminders', async (req, res: Res) => {
+      const input = check(reminderInput, req.body);
+      res.status(201).json(await command(req, res, 'reminder.create', input,
+        client => createReminder(client, scope(res).workspaceId, input)));
+    });
+    privateApi.post('/recurring-reminders/:id/complete', async (req, res: Res) => {
+      const reminderId = id(req);
+      const input = check(reminderComplete, req.body);
+      res.json(await command(req, res, 'reminder.complete', { reminderId, ...input },
+        client => completeReminder(client, scope(res).workspaceId, reminderId, input)));
+    });
+    privateApi.post('/recurring-reminders/:id/archive', async (req, res: Res) => {
+      const reminderId = id(req);
+      const input = check(reminderArchive, req.body);
+      res.json(await command(req, res, 'reminder.archive', { reminderId, ...input },
+        client => archiveReminder(client, scope(res).workspaceId, reminderId, input.version)));
     });
   }
   api.use(privateApi);

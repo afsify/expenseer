@@ -8,6 +8,7 @@ const labels = '003_transaction_labels.sql';
 const budgets = '004_monthly_budgets.sql';
 const goals = '005_savings_goals.sql';
 const plans = '006_planned_payments.sql';
+const reminders = '007_recurring_reminders.sql';
 const unavailable = {
   status: 503,
   body: { error: {
@@ -23,7 +24,7 @@ test('health is ready when all required migration names are recorded', async () 
   const queries: string[] = [];
   const health = await migrationHealth(async sql => {
     queries.push(sql);
-    return { rows: [{ name: foundation }, { name: ledger }, { name: labels }, { name: budgets }, { name: goals }, { name: plans }] };
+    return { rows: [{ name: foundation }, { name: ledger }, { name: labels }, { name: budgets }, { name: goals }, { name: plans }, { name: reminders }] };
   });
   assert.deepEqual(queries, ['SELECT name FROM expenseer_migrations']);
   assert.deepEqual(health, { status: 200, body: { status: 'ok', milestone: 'M1' } });
@@ -34,11 +35,11 @@ test('an empty migration table is unavailable', async () => {
 });
 
 test('an absent required migration makes health unavailable', async () => {
-  assert.deepEqual(await withApplied(foundation, ledger, labels, budgets, goals), unavailable);
+  assert.deepEqual(await withApplied(foundation, ledger, labels, budgets, goals, plans), unavailable);
 });
 
 test('a recorded latest migration cannot mask a missing earlier migration', async () => {
-  assert.deepEqual(await withApplied(ledger, labels, budgets, goals, plans), unavailable);
+  assert.deepEqual(await withApplied(ledger, labels, budgets, goals, plans, reminders), unavailable);
 });
 
 test('unrelated migration names cannot mask missing required names', async () => {

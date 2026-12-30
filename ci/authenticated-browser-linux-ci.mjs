@@ -427,6 +427,47 @@ try {
   await check(visiblePlan,'visible cancelled read-only plan',planPanel,cancelTitle,'Cancelled · read-only',
    '₹3.45','2099-12-31','Fictional cancellation note',false);
   pass('manual planned expense create, edit, complete and cancel');
+  current='M3 monthly reminder create, clamp, restore anchor and archive';
+  await nav('/app/recurring-reminders','Monthly reminders');
+  const reminderPanel='section[aria-label="Manual monthly expense reminders"]';
+  const reminderTitle='Fictional monthly browser expense';
+  const reminderForm=reminderPanel+' > form';
+  function visibleReminder(s,title,due,last,archived){
+   const visible=node=>node.getClientRects().length>0&&!node.closest('[hidden]')&&getComputedStyle(node).visibility==='visible';
+   const panel=[...document.querySelectorAll(s)].find(visible);
+   const row=panel&&[...panel.querySelectorAll('article')].filter(visible)
+    .find(node=>[...node.querySelectorAll('h2')].some(h=>visible(h)&&h.innerText.trim()===title));
+   if(!row) return false;
+   const fields=Object.fromEntries([...row.querySelectorAll('dt')].filter(visible)
+    .map(label=>[label.innerText.trim(),label.nextElementSibling]).filter(([,value])=>value&&visible(value)));
+   const date=(label,value)=>{
+    const cell=fields[label];
+    const time=cell?.querySelector('time');
+    return value===null?!cell:Boolean(time&&visible(time)&&time.dateTime===value&&time.innerText.trim()===value);
+   };
+   return fields['Planned amount']?.innerText.trim()==='₹20.25'
+    && fields['Monthly anchor day']?.innerText.trim()==='31'
+    && fields.Note?.innerText.trim()==='Fictional monthly note'
+    && date(archived?'Due date at archive (IST)':'Next due date (IST)',due)
+    && date('Last completed occurrence (IST)',last)
+    && (archived?row.querySelectorAll('form,button').length===0
+      && [...row.querySelectorAll('p')].some(node=>visible(node)&&node.innerText.trim()==='Archived · read-only')
+      :row.querySelectorAll('button').length===2);
+  }
+  await fill(reminderForm+' input[name=title]',reminderTitle);
+  await fill(reminderForm+' input[name=amount]','20.25');
+  await fill(reminderForm+' input[name=firstDueDate]','2028-01-31');
+  await fill(reminderForm+' input[name=note]','Fictional monthly note');
+  await button('Create monthly reminder',reminderForm+' button');
+  await check(visibleReminder,'visible January reminder',reminderPanel,reminderTitle,'2028-01-31',null,false);
+  await button('Complete occurrence manually',reminderPanel+' article button');
+  await check(visibleReminder,'visible February clamp',reminderPanel,reminderTitle,'2028-02-29','2028-01-31',false);
+  await button('Complete occurrence manually',reminderPanel+' article button');
+  await check(visibleReminder,'visible March anchor restored',reminderPanel,reminderTitle,'2028-03-31','2028-02-29',false);
+  await click(reminderPanel+' article input[type=checkbox]');
+  await button('Archive series',reminderPanel+' article button');
+  await check(visibleReminder,'visible archived series without controls',reminderPanel,reminderTitle,'2028-03-31','2028-02-29',true);
+  pass('monthly reminder create, February clamp, March anchor restore and archive');
   await storage();
   await signOut();
 
@@ -484,12 +525,26 @@ try {
    return [response.status,body.items?.length];
   }),[200,0]);
   pass('second owner cannot read the first owner’s plans');
+  current='M3 second owner monthly reminder isolation';
+  await nav('/app/recurring-reminders','Monthly reminders');
+  await check(s=>{
+   const visible=node=>node.getClientRects().length>0&&!node.closest('[hidden]')&&getComputedStyle(node).visibility==='visible';
+   const panel=[...document.querySelectorAll(s)].find(visible);
+   return Boolean(panel&&[...panel.querySelectorAll('p')].some(node=>visible(node)&&node.innerText.trim()==='No monthly reminders yet.')
+    && panel.querySelectorAll('article').length===0);
+  },'second owner reminder panel is visibly empty',reminderPanel);
+  assert.deepEqual(await evaluate(async()=>{
+   const response=await fetch('/api/v1/recurring-reminders');
+   const body=await response.json();
+   return [response.status,body.items?.length];
+  }),[200,0]);
+  pass('second owner cannot read the first owner’s recurring reminders');
   await signOut();
   pass('category report, signed reconciliation, and second-owner isolation');
  } else if(input.stage==='restart'){
   current='persisted sign-in, ledger and preferences';
   await signIn(input.email,input.password);
-  assert.equal(await evaluate(()=>document.querySelectorAll('nav[aria-label="Workspace navigation"] a[href="/app/import"], nav[aria-label="Workspace navigation"] a[href="/app/reports/categories"], nav[aria-label="Workspace navigation"] a[href="/app/reconciliation"], nav[aria-label="Workspace navigation"] a[href="/app/budgets"], nav[aria-label="Workspace navigation"] a[href="/app/goals"], nav[aria-label="Workspace navigation"] a[href="/app/planned-payments"]').length),0);
+  assert.equal(await evaluate(()=>document.querySelectorAll('nav[aria-label="Workspace navigation"] a[href="/app/import"], nav[aria-label="Workspace navigation"] a[href="/app/reports/categories"], nav[aria-label="Workspace navigation"] a[href="/app/reconciliation"], nav[aria-label="Workspace navigation"] a[href="/app/budgets"], nav[aria-label="Workspace navigation"] a[href="/app/goals"], nav[aria-label="Workspace navigation"] a[href="/app/planned-payments"], nav[aria-label="Workspace navigation"] a[href="/app/recurring-reminders"]').length),0);
   assert.deepEqual(await evaluate(async()=>{
    const me=await (await fetch('/api/v1/auth/me')).json();
    const reports=await fetch('/api/v1/reports/categories');
@@ -497,10 +552,12 @@ try {
    const budgets=await fetch('/api/v1/budgets?month=2026-08');
    const goals=await fetch('/api/v1/goals');
    const plans=await fetch('/api/v1/planned-payments');
+   const reminders=await fetch('/api/v1/recurring-reminders');
    return [Boolean(me.features?.reconciliation),reports.status,Boolean(me.features?.labels),
     Boolean(me.features?.personalCsv),csv.status,Boolean(me.features?.budgets),budgets.status,
-    Boolean(me.features?.goals),goals.status,Boolean(me.features?.plannedPayments),plans.status];
-  }),[false,404,false,false,404,false,404,false,404,false,404]);
+    Boolean(me.features?.goals),goals.status,Boolean(me.features?.plannedPayments),plans.status,
+    Boolean(me.features?.recurringReminders),reminders.status];
+  }),[false,404,false,false,404,false,404,false,404,false,404,false,404]);
   await month();
   await metric('₹180.00','₹30.00');
   await nav('/app/preferences','Settings');
