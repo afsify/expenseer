@@ -28,22 +28,24 @@ import { archiveReminder, completeReminder, createReminder, readReminders, remin
   reminderComplete, reminderInput } from './m3/recurring-reminders.ts';
 import { archiveTemplate, createTemplate, readTemplateDraft, readTemplates, templateArchive,
   templateInput } from './m3/transaction-templates.ts';
+import { forecastQuery, readExpenseForecast } from './m3/upcoming-expense-forecast.ts';
 
 type Options = { pool: Pool; origin: string; localTest: boolean; staticDirectory?: string; hostedIngressToken?: string;
   enableCsvImport?: boolean; enableCategoryReports?: boolean; enableReconciliation?: boolean; enablePersonalCsv?: boolean;
-  enableLabels?: boolean; enableBudgets?: boolean; enableGoals?: boolean; enablePlannedPayments?: boolean; enableRecurringReminders?: boolean; enableTransactionTemplates?: boolean };
+  enableLabels?: boolean; enableBudgets?: boolean; enableGoals?: boolean; enablePlannedPayments?: boolean; enableRecurringReminders?: boolean; enableTransactionTemplates?: boolean; enableExpenseForecast?: boolean };
 type State = { session?: Session; token?: string; scope?: Scope };
 type Res = Response<unknown, State>;
 const unsafe = (method: string) => !['GET', 'HEAD', 'OPTIONS'].includes(method);
 export function createApp({ pool, origin, localTest, staticDirectory, hostedIngressToken,
   enableCsvImport = false, enableCategoryReports = false, enableReconciliation = false, enablePersonalCsv = false,
-  enableLabels = false, enableBudgets = false, enableGoals = false, enablePlannedPayments = false, enableRecurringReminders = false, enableTransactionTemplates = false }: Options) {
+  enableLabels = false, enableBudgets = false, enableGoals = false, enablePlannedPayments = false, enableRecurringReminders = false, enableTransactionTemplates = false, enableExpenseForecast = false }: Options) {
   const app = express();
   const api = express.Router();
   const auth = express.Router();
   const privateApi = express.Router();
   const requiredHost = new URL(origin).host;
   const hosted = hostedIngressToken !== undefined;
+  const forecastEnabled = !hosted && localTest && enableExpenseForecast && enablePlannedPayments && enableRecurringReminders;
   const cookieOptions = { httpOnly: true, sameSite: 'strict' as const, path: '/api/v1', secure: hosted };
   const apiRate = fixedWindow(300, 60_000);
   const authRate = fixedWindow(36, 60_000);
@@ -183,6 +185,7 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
       ...(!hosted && localTest && enablePlannedPayments && workspaceId && !isAdmin && plan === 'free' ? { plannedPayments: true } : {}),
       ...(!hosted && localTest && enableRecurringReminders && workspaceId && !isAdmin && plan === 'free' ? { recurringReminders: true } : {}),
       ...(!hosted && localTest && enableTransactionTemplates && workspaceId && !isAdmin && plan === 'free' ? { transactionTemplates: true } : {}),
+      ...(forecastEnabled && workspaceId && !isAdmin && plan === 'free' ? { expenseForecast: true } : {}),
     };
     res.json({ name, workspaceName, plan, showArchivedAccounts, csrfToken, isAdmin,
       currency: CURRENCY, locale: LOCALE, timeZone: TIME_ZONE,
@@ -437,6 +440,12 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
       const input = check(templateArchive, req.body);
       res.json(await command(req, res, 'template.archive', { templateId, ...input },
         client => archiveTemplate(client, scope(res).workspaceId, templateId, input.version)));
+    });
+  }
+  if (forecastEnabled) {
+    privateApi.get('/expense-forecast', async (req, res: Res) => {
+      const { days } = check(forecastQuery, req.query);
+      res.json(await readExpenseForecast(pool, scope(res).workspaceId, days));
     });
   }
   api.use(privateApi);

@@ -21,6 +21,7 @@ import { Goals } from './m3/Goals.tsx';
 import { PlannedPayments } from './m3/PlannedPayments.tsx';
 import { RecurringReminders } from './m3/RecurringReminders.tsx';
 import { TransactionTemplates } from './m3/TransactionTemplates.tsx';
+import { ExpenseForecast } from './m3/ExpenseForecast.tsx';
 import type { TemplateDraft } from '../shared/transaction-templates.ts';
 import { reconciliationMenuItem } from './m2/reconciliation-controller.ts';
 
@@ -287,7 +288,7 @@ function Operations({ signOut }: { signOut: () => void }) {
   </main>;
 }
 
-type WorkspaceIdentity = Identity & { features?: { reconciliation?: boolean; personalCsv?: boolean; labels?: boolean; budgets?: boolean; goals?: boolean; plannedPayments?: boolean; recurringReminders?: boolean; transactionTemplates?: boolean } };
+type WorkspaceIdentity = Identity & { features?: { reconciliation?: boolean; personalCsv?: boolean; labels?: boolean; budgets?: boolean; goals?: boolean; plannedPayments?: boolean; recurringReminders?: boolean; transactionTemplates?: boolean; expenseForecast?: boolean } };
 
 export function Workspace({ enableCsvImport = false, enableCategoryReports = false, enableReconciliation = false }: {
   enableCsvImport?: boolean; enableCategoryReports?: boolean; enableReconciliation?: boolean;
@@ -395,7 +396,8 @@ export function Workspace({ enableCsvImport = false, enableCategoryReports = fal
     ...(identity.features?.goals === true ? [{ path: '/app/goals', name: 'Goals', icon: '◎' }] : []),
     ...(identity.features?.plannedPayments === true ? [{ path: '/app/planned-payments', name: 'Planned payments', icon: '◷' }] : []),
     ...(identity.features?.recurringReminders === true ? [{ path: '/app/recurring-reminders', name: 'Monthly reminders', icon: '↻' }] : []),
-    ...(identity.features?.transactionTemplates === true ? [{ path: '/app/transaction-templates', name: 'Templates', icon: '▤' }] : [])];
+    ...(identity.features?.transactionTemplates === true ? [{ path: '/app/transaction-templates', name: 'Templates', icon: '▤' }] : []),
+    ...(identity.features?.expenseForecast === true ? [{ path: '/app/expense-forecast', name: 'Upcoming expenses', icon: '↗' }] : [])];
   const active = workspaceMenu.some(item => item.path === path) ? path : '/app';
 
   return <div className="workspace">
@@ -439,6 +441,8 @@ export function Workspace({ enableCsvImport = false, enableCategoryReports = fal
       {active === '/app/transaction-templates' && identity.features?.transactionTemplates === true &&
         <TransactionTemplates key={identity.csrfToken} csrf={identity.csrfToken} revision={revision}
           onUse={draft => select({ kind: 'add', title: 'Review transaction draft', draft })} />}
+      {active === '/app/expense-forecast' && identity.features?.expenseForecast === true &&
+        <ExpenseForecast key={identity.csrfToken} revision={revision} />}
       {active === '/app/preferences' && <Preferences identity={identity} update={showArchivedAccounts =>
         setAuth(current => current && current.posting === posting
           ? { ...current, identity: { ...current.identity, showArchivedAccounts } } : current)} signOut={() => void signOut()} />}

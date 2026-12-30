@@ -5,7 +5,7 @@ permissions:
   contents: read
 jobs:
   synthetic:
-    if: github.ref_type == 'branch' && github.ref_name == 'm3-transaction-templates-qualification'
+    if: github.ref_type == 'branch' && github.ref_name == 'm3-upcoming-expense-forecast-qualification'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -21,6 +21,7 @@ jobs:
       EXPENSEER_M3_PLANNED_PAYMENTS: '0'
       EXPENSEER_M3_RECURRING_REMINDERS: '0'
       EXPENSEER_M3_TRANSACTION_TEMPLATES: '0'
+      EXPENSEER_M3_EXPENSE_FORECAST: '0'
       VITE_EXPENSEER_M2_CSV_IMPORT: '0'
       VITE_EXPENSEER_M2_CATEGORY_REPORTS: '0'
       VITE_EXPENSEER_M2_RECONCILIATION: '0'
@@ -38,7 +39,7 @@ jobs:
           test "$(node --version)" = v22.23.5
           test "$(id -u)" -ne 0
           test ! -e .env && test ! -L .env
-          printf '%s  %s\n' '0aa433f1e3dc87c8e37401e92afb72a717aa2b529017b4dc5f88fbe030730b56' ci/authenticated-browser-linux-ci.mjs | sha256sum --check --status
+          printf '%s  %s\n' 'c320e00987795e9e4c0cb2ccee84c628de8ce4018552f1de369ea507d019d1ef' ci/authenticated-browser-linux-ci.mjs | sha256sum --check --status
           browser=$(command -v google-chrome)
           test -x "$(realpath "$browser")"
       - name: Install locked dependencies and check assembled M1 through M3 source
@@ -55,6 +56,7 @@ jobs:
           node --experimental-test-isolation=none --test tests/m3-planned-payments.test.ts
           node --experimental-test-isolation=none --test tests/m3-recurring-reminders.test.ts
           node --experimental-test-isolation=none --test tests/m3-transaction-templates.test.ts
+          node --experimental-test-isolation=none --test tests/m3-upcoming-expense-forecast.test.ts
           npm run typecheck
           npm run lint
           npm run build
@@ -221,6 +223,12 @@ jobs:
           fi
           for count in 'tests 1' 'pass 1' 'fail 0' 'cancelled 0' 'skipped 0'; do grep -Fxq "# $count" "$work/m3-transaction-templates.log"; done
           printf '%s\n' 'PASS M3 templates migration, owner scope, replay, reference validity and financial isolation'
+          if ! TEST_DATABASE_URL="postgres://expenseer_test:$test_db@127.0.0.1:55432/expenseer_test" EXPENSEER_CI_M2_DISPOSABLE=1 node --experimental-test-isolation=none --test tests/m3-upcoming-expense-forecast-postgres.test.ts >"$work/m3-upcoming-expense-forecast.log" 2>&1; then
+            grep -E '^# (tests|pass|fail|cancelled|skipped) [0-9]+$' "$work/m3-upcoming-expense-forecast.log" || true
+            exit 1
+          fi
+          for count in 'tests 1' 'pass 1' 'fail 0' 'cancelled 0' 'skipped 0'; do grep -Fxq "# $count" "$work/m3-upcoming-expense-forecast.log"; done
+          printf '%s\n' 'PASS M3 scoped forecast horizons, overdue and anchor rules, and read-only financial isolation'
           unset test_db
           dev_url="postgres://expenseer_dev:$dev@127.0.0.1:55432/expenseer_dev"
           unset dev
@@ -258,6 +266,7 @@ jobs:
           export EXPENSEER_M3_PLANNED_PAYMENTS=1
           export EXPENSEER_M3_RECURRING_REMINDERS=1
           export EXPENSEER_M3_TRANSACTION_TEMPLATES=1
+          export EXPENSEER_M3_EXPENSE_FORECAST=1
           start_app
           printf '{"stage":"m2","email":"smoke-desktop-%s@example.test","password":"%s","otherEmail":"smoke-mobile-%s@example.test","otherPassword":"%s"}\n' "$suffix" "$desktop_pw" "$suffix" "$mobile_pw" |
             node ci/authenticated-browser-linux-ci.mjs

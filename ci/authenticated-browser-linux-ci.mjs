@@ -564,6 +564,54 @@ try {
   await noDialog();
   assert.deepEqual(await matchingTemplatePostings(),[200,[['expense','1105',templateNote,'M2 Statement Cash','Fictional revised template category']],null]);
   pass('template prefill and cancel preserve ledger, normal manual save posts once, archive and changed-reference denial');
+  current='M3 owner upcoming and overdue forecast';
+  await nav('/app/expense-forecast','Upcoming expenses');
+  function visibleForecast(section, empty, title, total, dueDate){
+   const visible=node=>node.getClientRects().length>0&&!node.closest('[hidden]')&&getComputedStyle(node).visibility==='visible';
+   const panel=[...document.querySelectorAll('main section[aria-label]')].find(node=>visible(node)&&node.getAttribute('aria-label')===section);
+   if(!panel) return false;
+   const money=panel.querySelector('h2 .money');
+   if(!money||!visible(money)||money.innerText.trim()!==total) return false;
+   if(empty) return [...panel.querySelectorAll('p')].some(node=>visible(node)&&node.innerText.trim()===empty)
+    && !panel.querySelector('li');
+   const group=[...panel.querySelectorAll('h3 time')].find(node=>visible(node)&&node.dateTime===dueDate)?.closest('div');
+   return Boolean(group&&[...group.querySelectorAll('li')].some(node=>visible(node)&&node.innerText.includes(title)));
+  }
+  await check(visibleForecast,'initial upcoming expenses empty','Upcoming','No upcoming expenses in this period.',null,'₹0.00',null);
+  const fixture=await evaluate(async()=>{
+   const me=await (await fetch('/api/v1/auth/me')).json();
+   const response=await fetch('/api/v1/expense-forecast?days=30');
+   const start=(await response.json()).asOfDate;
+   const shift=days=>new Date(Date.parse(start+'T00:00:00Z')+days*86400000).toISOString().slice(0,10);
+   const early=shift(2), late=shift(65), overdue=shift(-3);
+   const post=async(path,data)=>{
+    const result=await fetch('/api/v1/'+path,{method:'POST',headers:{'Content-Type':'application/json',
+     'X-CSRF-Token':me.csrfToken,'Idempotency-Key':crypto.randomUUID()},body:JSON.stringify(data)});
+    return result.status;
+   };
+   return { early,late,overdue,statuses:[
+    await post('planned-payments',{title:'Fictional early forecast plan',amount:'10.05',dueDate:early}),
+    await post('planned-payments',{title:'Fictional late forecast plan',amount:'2.10',dueDate:late}),
+    await post('recurring-reminders',{title:'Fictional overdue forecast reminder',amount:'7.25',firstDueDate:overdue}),
+   ] };
+  });
+  assert.deepEqual(fixture.statuses,[201,201,201]);
+  // Remount the view after fixture writes so the request runs through the normal UI.
+  await nav('/app','Overview');
+  await nav('/app/expense-forecast','Upcoming expenses');
+  await check(visibleForecast,'visible early exact upcoming amount','Upcoming',null,'Fictional early forecast plan · Planned payment · ₹10.05','₹10.05',fixture.early);
+  await check(visibleForecast,'visible overdue reminder only','Overdue',null,'Fictional overdue forecast reminder · Monthly reminder · ₹7.25','₹7.25',fixture.overdue);
+  const horizon='main label.month-select select';
+  await fill(horizon,'60');
+  await check(()=>{
+   const [start,end]=[...document.querySelectorAll('main > p time')].map(node=>Date.parse(node.dateTime+'T00:00:00Z'));
+   return document.querySelector('main label.month-select select')?.value==='60' && end-start===59*86400000
+    && document.querySelector('section[aria-label=Upcoming] h2 .money')?.innerText.trim()==='₹10.05';
+  },'60-day horizon still excludes late plan');
+  await fill(horizon,'90');
+  await check(visibleForecast,'90-day late plan and exact total','Upcoming',null,'Fictional late forecast plan · Planned payment · ₹2.10','₹12.15',fixture.late);
+  assert.equal(await evaluate(()=>document.querySelector('section[aria-label=Upcoming]').innerText.includes('Fictional overdue forecast reminder')),false);
+  pass('owner forecast shows exact IST due groups, overdue separation and 30/60/90 horizons');
   await storage();
   await signOut();
 
@@ -649,12 +697,22 @@ try {
    return [response.status,body.items?.length];
   }),[200,0]);
   pass('second owner cannot read the first owner’s transaction templates');
+  current='M3 second owner forecast isolation';
+  await nav('/app/expense-forecast','Upcoming expenses');
+  await check(visibleForecast,'second owner upcoming visibly empty','Upcoming','No upcoming expenses in this period.',null,'₹0.00',null);
+  await check(visibleForecast,'second owner overdue visibly empty','Overdue','No overdue expenses.',null,'₹0.00',null);
+  assert.deepEqual(await evaluate(async()=>{
+   const response=await fetch('/api/v1/expense-forecast?days=90');
+   const body=await response.json();
+   return [response.status,body.upcoming?.dates.length,body.overdue?.dates.length];
+  }),[200,0,0]);
+  pass('second owner cannot read the first owner’s upcoming or overdue items');
   await signOut();
   pass('category report, signed reconciliation, and second-owner isolation');
  } else if(input.stage==='restart'){
   current='persisted sign-in, ledger and preferences';
   await signIn(input.email,input.password);
-  assert.equal(await evaluate(()=>document.querySelectorAll('nav[aria-label="Workspace navigation"] a[href="/app/import"], nav[aria-label="Workspace navigation"] a[href="/app/reports/categories"], nav[aria-label="Workspace navigation"] a[href="/app/reconciliation"], nav[aria-label="Workspace navigation"] a[href="/app/budgets"], nav[aria-label="Workspace navigation"] a[href="/app/goals"], nav[aria-label="Workspace navigation"] a[href="/app/planned-payments"], nav[aria-label="Workspace navigation"] a[href="/app/recurring-reminders"], nav[aria-label="Workspace navigation"] a[href="/app/transaction-templates"]').length),0);
+  assert.equal(await evaluate(()=>document.querySelectorAll('nav[aria-label="Workspace navigation"] a[href="/app/import"], nav[aria-label="Workspace navigation"] a[href="/app/reports/categories"], nav[aria-label="Workspace navigation"] a[href="/app/reconciliation"], nav[aria-label="Workspace navigation"] a[href="/app/budgets"], nav[aria-label="Workspace navigation"] a[href="/app/goals"], nav[aria-label="Workspace navigation"] a[href="/app/planned-payments"], nav[aria-label="Workspace navigation"] a[href="/app/recurring-reminders"], nav[aria-label="Workspace navigation"] a[href="/app/transaction-templates"], nav[aria-label="Workspace navigation"] a[href="/app/expense-forecast"]').length),0);
   assert.deepEqual(await evaluate(async()=>{
    const me=await (await fetch('/api/v1/auth/me')).json();
    const reports=await fetch('/api/v1/reports/categories');
@@ -664,11 +722,13 @@ try {
    const plans=await fetch('/api/v1/planned-payments');
    const reminders=await fetch('/api/v1/recurring-reminders');
    const templates=await fetch('/api/v1/transaction-templates');
+   const forecast=await fetch('/api/v1/expense-forecast');
    return [Boolean(me.features?.reconciliation),reports.status,Boolean(me.features?.labels),
     Boolean(me.features?.personalCsv),csv.status,Boolean(me.features?.budgets),budgets.status,
     Boolean(me.features?.goals),goals.status,Boolean(me.features?.plannedPayments),plans.status,
-    Boolean(me.features?.recurringReminders),reminders.status,Boolean(me.features?.transactionTemplates),templates.status];
-  }),[false,404,false,false,404,false,404,false,404,false,404,false,404,false,404]);
+    Boolean(me.features?.recurringReminders),reminders.status,Boolean(me.features?.transactionTemplates),templates.status,
+    Boolean(me.features?.expenseForecast),forecast.status];
+  }),[false,404,false,false,404,false,404,false,404,false,404,false,404,false,404,false,404]);
   await month();
   await metric('₹180.00','₹30.00');
   await nav('/app/preferences','Settings');
