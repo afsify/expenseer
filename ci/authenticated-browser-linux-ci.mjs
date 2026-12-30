@@ -385,6 +385,48 @@ try {
   await check(visibleGoal,'archived goal retains money and date and removes edit controls',goalPanel,goalTitle,
    'Archived · read-only',['₹20.00','₹22.01','₹0.00'],goalDate,false);
   pass('manual savings goal exact progress, target reached, and archived read-only UI');
+  current='M3 manual planned expense create, edit, complete and cancel';
+  await nav('/app/planned-payments','Planned payments');
+  const planPanel='section[aria-label="Manual planned payments"]';
+  const newPlan=planPanel+' > form';
+  const planTitle='Fictional travel reminder';
+  const cancelTitle='Fictional cancelled reminder';
+  function visiblePlan(s,title,status,amount,date,note,editable){
+   const visible=node=>node.getClientRects().length>0&&!node.closest('[hidden]')&&getComputedStyle(node).visibility==='visible';
+   const panel=[...document.querySelectorAll(s)].find(visible);
+   const row=panel&&[...panel.querySelectorAll('article')].filter(visible)
+    .find(node=>[...node.querySelectorAll('h2')].some(h=>visible(h)&&h.innerText.trim()===title));
+   if(!row) return false;
+   const time=[...row.querySelectorAll('time')].find(visible);
+   const money=[...row.querySelectorAll('.money')].find(visible);
+   return [...row.querySelectorAll('p')].some(node=>visible(node)&&node.innerText.trim()===status)
+    && money?.innerText.trim()===amount && time?.dateTime===date && time.innerText.trim()===date
+    && [...row.querySelectorAll('dd')].some(node=>visible(node)&&node.innerText.trim()===note)
+    && (editable?row.querySelectorAll('form').length===1:row.querySelectorAll('form,button').length===0);
+  }
+  async function addPlan(title,amount,date,note){
+   await fill(newPlan+' input[name=title]',title);
+   await fill(newPlan+' input[name=amount]',amount);
+   await fill(newPlan+' input[name=dueDate]',date);
+   await fill(newPlan+' input[name=note]',note);
+   await button('Create plan',newPlan+' button');
+  }
+  await addPlan(planTitle,'20.25','2000-02-29','Fictional initial note');
+  await check(visiblePlan,'visible overdue plan',planPanel,planTitle,'Overdue','₹20.25','2000-02-29','Fictional initial note',true);
+  await fill(planPanel+' article input[name=amount]','21.05');
+  await fill(planPanel+' article input[name=dueDate]','2099-12-30');
+  await fill(planPanel+' article input[name=note]','Fictional revised note');
+  await button('Save plan changes',planPanel+' article button');
+  await check(visiblePlan,'visible edited plan',planPanel,planTitle,'Planned','₹21.05','2099-12-30','Fictional revised note',true);
+  await button('Mark completed manually',planPanel+' article button');
+  await check(visiblePlan,'visible completed read-only plan',planPanel,planTitle,'Completed · read-only',
+   '₹21.05','2099-12-30','Fictional revised note',false);
+  await addPlan(cancelTitle,'3.45','2099-12-31','Fictional cancellation note');
+  await check(visiblePlan,'visible second open plan',planPanel,cancelTitle,'Planned','₹3.45','2099-12-31','Fictional cancellation note',true);
+  await button('Cancel plan',planPanel+' article button');
+  await check(visiblePlan,'visible cancelled read-only plan',planPanel,cancelTitle,'Cancelled · read-only',
+   '₹3.45','2099-12-31','Fictional cancellation note',false);
+  pass('manual planned expense create, edit, complete and cancel');
   await storage();
   await signOut();
 
@@ -428,22 +470,37 @@ try {
    return [response.status,body.items?.length];
   }),[200,0]);
   pass('second owner cannot read the first owner’s manual savings goal');
+  current='M3 second owner planned payment isolation';
+  await nav('/app/planned-payments','Planned payments');
+  await check(s=>{
+   const visible=node=>node.getClientRects().length>0&&!node.closest('[hidden]')&&getComputedStyle(node).visibility==='visible';
+   const panel=[...document.querySelectorAll(s)].find(visible);
+   return Boolean(panel&&[...panel.querySelectorAll('p')].some(node=>visible(node)&&node.innerText.trim()==='No planned payments yet.')
+    && panel.querySelectorAll('article').length===0);
+  },'second owner plan panel is visibly empty',planPanel);
+  assert.deepEqual(await evaluate(async()=>{
+   const response=await fetch('/api/v1/planned-payments');
+   const body=await response.json();
+   return [response.status,body.items?.length];
+  }),[200,0]);
+  pass('second owner cannot read the first owner’s plans');
   await signOut();
   pass('category report, signed reconciliation, and second-owner isolation');
  } else if(input.stage==='restart'){
   current='persisted sign-in, ledger and preferences';
   await signIn(input.email,input.password);
-  assert.equal(await evaluate(()=>document.querySelectorAll('nav[aria-label="Workspace navigation"] a[href="/app/import"], nav[aria-label="Workspace navigation"] a[href="/app/reports/categories"], nav[aria-label="Workspace navigation"] a[href="/app/reconciliation"], nav[aria-label="Workspace navigation"] a[href="/app/budgets"], nav[aria-label="Workspace navigation"] a[href="/app/goals"]').length),0);
+  assert.equal(await evaluate(()=>document.querySelectorAll('nav[aria-label="Workspace navigation"] a[href="/app/import"], nav[aria-label="Workspace navigation"] a[href="/app/reports/categories"], nav[aria-label="Workspace navigation"] a[href="/app/reconciliation"], nav[aria-label="Workspace navigation"] a[href="/app/budgets"], nav[aria-label="Workspace navigation"] a[href="/app/goals"], nav[aria-label="Workspace navigation"] a[href="/app/planned-payments"]').length),0);
   assert.deepEqual(await evaluate(async()=>{
    const me=await (await fetch('/api/v1/auth/me')).json();
    const reports=await fetch('/api/v1/reports/categories');
    const csv=await fetch('/api/v1/exports/personal.csv');
    const budgets=await fetch('/api/v1/budgets?month=2026-08');
    const goals=await fetch('/api/v1/goals');
+   const plans=await fetch('/api/v1/planned-payments');
    return [Boolean(me.features?.reconciliation),reports.status,Boolean(me.features?.labels),
     Boolean(me.features?.personalCsv),csv.status,Boolean(me.features?.budgets),budgets.status,
-    Boolean(me.features?.goals),goals.status];
-  }),[false,404,false,false,404,false,404,false,404]);
+    Boolean(me.features?.goals),goals.status,Boolean(me.features?.plannedPayments),plans.status];
+  }),[false,404,false,false,404,false,404,false,404,false,404]);
   await month();
   await metric('₹180.00','₹30.00');
   await nav('/app/preferences','Settings');

@@ -22,16 +22,18 @@ import { readPersonalCsv } from './m2/personal-export.ts';
 import { assignmentInput, createLabel, labelInput, readTransactionLabels, setTransactionLabel } from './m2/labels.ts';
 import { budgetInput, budgetQuery, readBudgets, saveBudget } from './m3/budgets.ts';
 import { archiveGoal, createGoal, goalArchive, goalEdit, goalInput, readGoals, updateGoal } from './m3/goals.ts';
+import { closePlannedPayment, createPlannedPayment, plannedPaymentClose, plannedPaymentEdit,
+  plannedPaymentInput, readPlannedPayments, updatePlannedPayment } from './m3/planned-payments.ts';
 
 type Options = { pool: Pool; origin: string; localTest: boolean; staticDirectory?: string; hostedIngressToken?: string;
   enableCsvImport?: boolean; enableCategoryReports?: boolean; enableReconciliation?: boolean; enablePersonalCsv?: boolean;
-  enableLabels?: boolean; enableBudgets?: boolean; enableGoals?: boolean };
+  enableLabels?: boolean; enableBudgets?: boolean; enableGoals?: boolean; enablePlannedPayments?: boolean };
 type State = { session?: Session; token?: string; scope?: Scope };
 type Res = Response<unknown, State>;
 const unsafe = (method: string) => !['GET', 'HEAD', 'OPTIONS'].includes(method);
 export function createApp({ pool, origin, localTest, staticDirectory, hostedIngressToken,
   enableCsvImport = false, enableCategoryReports = false, enableReconciliation = false, enablePersonalCsv = false,
-  enableLabels = false, enableBudgets = false, enableGoals = false }: Options) {
+  enableLabels = false, enableBudgets = false, enableGoals = false, enablePlannedPayments = false }: Options) {
   const app = express();
   const api = express.Router();
   const auth = express.Router();
@@ -174,6 +176,7 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
       ...(!hosted && enableLabels && workspaceId && !isAdmin && plan === 'free' ? { labels: true } : {}),
       ...(!hosted && enableBudgets && workspaceId && !isAdmin && plan === 'free' ? { budgets: true } : {}),
       ...(!hosted && localTest && enableGoals && workspaceId && !isAdmin && plan === 'free' ? { goals: true } : {}),
+      ...(!hosted && localTest && enablePlannedPayments && workspaceId && !isAdmin && plan === 'free' ? { plannedPayments: true } : {}),
     };
     res.json({ name, workspaceName, plan, showArchivedAccounts, csrfToken, isAdmin,
       currency: CURRENCY, locale: LOCALE, timeZone: TIME_ZONE,
@@ -365,6 +368,28 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
       const input = check(goalArchive, req.body);
       res.json(await command(req, res, 'goal.archive', { goalId, ...input },
         client => archiveGoal(client, scope(res).workspaceId, goalId, input.version)));
+    });
+  }
+  if (!hosted && localTest && enablePlannedPayments) {
+    privateApi.get('/planned-payments', async (_req, res: Res) => {
+      res.json(await readPlannedPayments(pool, scope(res).workspaceId));
+    });
+    privateApi.post('/planned-payments', async (req, res: Res) => {
+      const input = check(plannedPaymentInput, req.body);
+      res.status(201).json(await command(req, res, 'plan.create', input,
+        client => createPlannedPayment(client, scope(res).workspaceId, input)));
+    });
+    privateApi.patch('/planned-payments/:id', async (req, res: Res) => {
+      const planId = id(req);
+      const input = check(plannedPaymentEdit, req.body);
+      res.json(await command(req, res, 'plan.update', { planId, ...input },
+        client => updatePlannedPayment(client, scope(res).workspaceId, planId, input)));
+    });
+    privateApi.post('/planned-payments/:id/close', async (req, res: Res) => {
+      const planId = id(req);
+      const input = check(plannedPaymentClose, req.body);
+      res.json(await command(req, res, 'plan.close', { planId, ...input },
+        client => closePlannedPayment(client, scope(res).workspaceId, planId, input)));
     });
   }
   api.use(privateApi);
