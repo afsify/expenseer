@@ -167,3 +167,58 @@ stage=database-privilege
 admin -d expenseer_preview -c 'GRANT CREATE ON DATABASE expenseer_preview TO expenseer_preview_runtime'
 expect_denied
 printf '%s\n' 'PASS managed PostgreSQL TLS tests (3), restricted startup, and direct ingress-token boundary'
+admin -d expenseer_preview -c 'REVOKE CREATE ON DATABASE expenseer_preview FROM expenseer_preview_runtime'
+
+stage=gateway-fixture
+for port in 4175 4176; do test -z "$(ss -H -ltn "sport = :$port")"; done
+admin -d expenseer_preview <<'SQL'
+GRANT SELECT ON users, sessions, memberships, workspaces, subscriptions, operational_admins,
+  accounts, ledger_entries, transactions TO expenseer_preview_runtime;
+GRANT UPDATE (verified_at) ON users TO expenseer_preview_runtime;
+GRANT INSERT, DELETE ON sessions TO expenseer_preview_runtime;
+GRANT UPDATE (show_archived_accounts) ON memberships TO expenseer_preview_runtime;
+SQL
+export EXPENSEER_CI_OWNER_ONE=first-gateway-owner@example.test EXPENSEER_CI_OWNER_TWO=second-gateway-owner@example.test
+export EXPENSEER_CI_PASSWORD_ONE="$(secret)" EXPENSEER_CI_PASSWORD_TWO="$(secret)"
+export EXPENSEER_CI_EDGE_KEY="$work/edge.key" EXPENSEER_CI_EDGE_CERT="$work/edge.crt" EXPENSEER_CI_EDGE_CA="$work/trusted.pem"
+openssl req -new -newkey rsa:2048 -nodes -subj '/CN=expenseer-preview.example.test' -keyout "$work/edge.key" -out "$work/edge.csr" >>"$work/openssl.log" 2>&1
+printf '%s\n' 'subjectAltName=DNS:expenseer-preview.example.test' 'basicConstraints=critical,CA:FALSE' 'extendedKeyUsage=serverAuth' > "$work/edge.ext"
+openssl x509 -req -in "$work/edge.csr" -CA "$work/trusted.pem" -CAkey "$work/trusted.key" -CAserial "$work/trusted.srl" -days 1 -extfile "$work/edge.ext" -out "$work/edge.crt" >>"$work/openssl.log" 2>&1
+EXPENSEER_CI_BOOTSTRAP="$bootstrap" node --input-type=module >"$work/account-id" 2>"$work/gateway-provision.log" <<'JS'
+import pg from 'pg';
+import { consumeToken, register } from './server/auth.ts';
+import { inTransaction } from './server/db.ts';
+import { createAccount } from './server/model.ts';
+const env = process.env;
+const pool = new pg.Pool({
+  host: env.EXPENSEER_PREVIEW_PG_HOST, port: 55434, database: 'expenseer_preview',
+  user: 'expenseer_ci_bootstrap', password: env.EXPENSEER_CI_BOOTSTRAP,
+  ssl: { ca: env.EXPENSEER_PREVIEW_PG_CA_PEM, rejectUnauthorized: true },
+});
+try {
+  for (const suffix of ['ONE', 'TWO']) {
+    const email = env['EXPENSEER_CI_OWNER_' + suffix];
+    const password = env['EXPENSEER_CI_PASSWORD_' + suffix];
+    const issued = await register(pool, { email, password, name: 'Fictional gateway owner' }, true);
+    if (!issued.localToken) throw new Error('Synthetic verification unavailable.');
+    await consumeToken(pool, 'verify', issued.localToken);
+  }
+  const { rows: [owner] } = await pool.query(
+    'SELECT m.workspace_id FROM memberships m JOIN users u ON u.id = m.user_id WHERE u.email = $1',
+    [env.EXPENSEER_CI_OWNER_ONE]);
+  const account = await inTransaction(pool, client =>
+    createAccount(client, owner.workspace_id, { name: 'Fictional gateway cash', kind: 'cash', opening: '0' }));
+  process.stdout.write(account.id);
+} finally { await pool.end(); }
+JS
+export EXPENSEER_CI_ACCOUNT_ONE="$(cat "$work/account-id")"
+[[ "$EXPENSEER_CI_ACCOUNT_ONE" =~ ^[a-f0-9-]{36}$ ]]
+unset EXPENSEER_PREVIEW_INGRESS_TOKEN
+stage=gateway-launcher
+if ! timeout --signal=TERM --kill-after=10s 75s node --experimental-test-isolation=none --test tests/gateway-launcher-ci.test.ts >"$work/gateway-test.log" 2>&1; then
+  grep -E '^# (tests|pass|fail|cancelled|skipped) [0-9]+$' "$work/gateway-test.log" || true
+  exit 1
+fi
+for count in 'tests 1' 'pass 1' 'fail 0' 'cancelled 0' 'skipped 0'; do grep -Fxq "# $count" "$work/gateway-test.log"; done
+for port in 4175 4176; do test -z "$(ss -H -ltn "sport = :$port")"; done
+printf '%s\n' 'PASS same-instance gateway launcher, synthetic HTTPS edge, tenant boundary and restart'

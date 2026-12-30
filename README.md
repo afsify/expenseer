@@ -6,7 +6,7 @@ The implementation includes a public fictional demo, local sign-in, private work
 
 ## M1 status
 
-**M1 is partial.** A prior local baseline passed 32 database-free tests, 10 synthetic PostgreSQL tests, typecheck, lint, and build. The historical posting-date correction passed five focused money tests in isolation. This source snapshot awaits GitHub Actions qualification, including authenticated desktop, mobile, and restart browser checks.
+**M1 passed synthetic qualification** on commit b4a50ce451b3003843db9dc4198a75e3d32b7f12 in [GitHub Actions run 52701716913](https://github.com/afsify/expenseer/actions/runs/52701716913). That run passed 33 unit tests, typecheck, lint, the Vite build, 10 PostgreSQL 17.12 integration tests, authenticated desktop, mobile and restart browser scenarios, and managed PostgreSQL TLS and restricted startup checks. The separate gateway candidate still awaits CI and provider-specific verification. These results do not establish a deployed preview or M2 qualification.
 
 ## Run locally on Windows
 
@@ -61,4 +61,4 @@ npm.cmd run lint
 npm.cmd run build
 ```
 
-Run `npm.cmd run test:db` separately against the verified `expenseer_test` database. The integration suite applies migrations there, opens ephemeral loopback API listeners, and leaves synthetic rows for inspection. Authenticated browser checks still need to cover desktop and mobile workflows, private-response and export authorization, retry after a lost posting response, and persistence after restarting the app.
+Run `npm.cmd run test:db` separately against the verified `expenseer_test` database when qualifying changes in CI. The integration suite applies migrations there, opens ephemeral loopback API listeners, and uses synthetic rows. The green M1 browser run covered desktop and mobile workflows, private-response and export authorization, retry after a lost posting response, and persistence after restarting the app. Rerun those checks for an updated candidate.

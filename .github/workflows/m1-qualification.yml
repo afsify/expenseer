@@ -5,7 +5,7 @@ permissions:
   contents: read
 jobs:
   synthetic:
-    if: github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch
+    if: github.ref_type == 'branch' && github.ref_name == 'm1-gateway-qualification'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -28,6 +28,17 @@ jobs:
           printf '%s  %s\n' 'c972ec53da0075c77687d97851a54573703de1b066f54d93935ff0f670300371' ci/authenticated-browser-linux-ci.mjs | sha256sum --check --status
           browser=$(command -v google-chrome)
           test -x "$(realpath "$browser")"
+      - name: Install locked dependencies and check M1 source
+        id: m1_build
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          npm test
+          node --experimental-test-isolation=none --test tests/preview-gateway.test.ts
+          npm run typecheck
+          npm run lint
+          npm run build
       - name: Build verified PostgreSQL 17.12 in runner scratch space
         id: pg_build
         shell: bash
@@ -68,16 +79,6 @@ jobs:
           test "$("$bin/postgres" --version)" = 'postgres (PostgreSQL) 17.12'
           printf 'EXPENSEER_PG_BUILD_ROOT=%s\nEXPENSEER_PG_BIN=%s\n' "$pgroot" "$bin" >> "$GITHUB_ENV"
           keep=1
-      - name: Install locked dependencies and check M1 source
-        id: m1_build
-        shell: bash
-        run: |
-          set -euo pipefail
-          npm ci --no-audit --no-fund
-          npm test
-          npm run typecheck
-          npm run lint
-          npm run build
       - name: Qualify disposable PostgreSQL and authenticated browser
         shell: bash
         run: |
