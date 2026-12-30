@@ -26,16 +26,18 @@ import { closePlannedPayment, createPlannedPayment, plannedPaymentClose, planned
   plannedPaymentInput, readPlannedPayments, updatePlannedPayment } from './m3/planned-payments.ts';
 import { archiveReminder, completeReminder, createReminder, readReminders, reminderArchive,
   reminderComplete, reminderInput } from './m3/recurring-reminders.ts';
+import { archiveTemplate, createTemplate, readTemplateDraft, readTemplates, templateArchive,
+  templateInput } from './m3/transaction-templates.ts';
 
 type Options = { pool: Pool; origin: string; localTest: boolean; staticDirectory?: string; hostedIngressToken?: string;
   enableCsvImport?: boolean; enableCategoryReports?: boolean; enableReconciliation?: boolean; enablePersonalCsv?: boolean;
-  enableLabels?: boolean; enableBudgets?: boolean; enableGoals?: boolean; enablePlannedPayments?: boolean; enableRecurringReminders?: boolean };
+  enableLabels?: boolean; enableBudgets?: boolean; enableGoals?: boolean; enablePlannedPayments?: boolean; enableRecurringReminders?: boolean; enableTransactionTemplates?: boolean };
 type State = { session?: Session; token?: string; scope?: Scope };
 type Res = Response<unknown, State>;
 const unsafe = (method: string) => !['GET', 'HEAD', 'OPTIONS'].includes(method);
 export function createApp({ pool, origin, localTest, staticDirectory, hostedIngressToken,
   enableCsvImport = false, enableCategoryReports = false, enableReconciliation = false, enablePersonalCsv = false,
-  enableLabels = false, enableBudgets = false, enableGoals = false, enablePlannedPayments = false, enableRecurringReminders = false }: Options) {
+  enableLabels = false, enableBudgets = false, enableGoals = false, enablePlannedPayments = false, enableRecurringReminders = false, enableTransactionTemplates = false }: Options) {
   const app = express();
   const api = express.Router();
   const auth = express.Router();
@@ -180,6 +182,7 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
       ...(!hosted && localTest && enableGoals && workspaceId && !isAdmin && plan === 'free' ? { goals: true } : {}),
       ...(!hosted && localTest && enablePlannedPayments && workspaceId && !isAdmin && plan === 'free' ? { plannedPayments: true } : {}),
       ...(!hosted && localTest && enableRecurringReminders && workspaceId && !isAdmin && plan === 'free' ? { recurringReminders: true } : {}),
+      ...(!hosted && localTest && enableTransactionTemplates && workspaceId && !isAdmin && plan === 'free' ? { transactionTemplates: true } : {}),
     };
     res.json({ name, workspaceName, plan, showArchivedAccounts, csrfToken, isAdmin,
       currency: CURRENCY, locale: LOCALE, timeZone: TIME_ZONE,
@@ -415,6 +418,25 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
       const input = check(reminderArchive, req.body);
       res.json(await command(req, res, 'reminder.archive', { reminderId, ...input },
         client => archiveReminder(client, scope(res).workspaceId, reminderId, input.version)));
+    });
+  }
+  if (!hosted && localTest && enableTransactionTemplates) {
+    privateApi.get('/transaction-templates', async (_req, res: Res) => {
+      res.json(await readTemplates(pool, scope(res).workspaceId));
+    });
+    privateApi.get('/transaction-templates/:id/draft', async (req, res: Res) => {
+      res.json(await readTemplateDraft(pool, scope(res).workspaceId, id(req)));
+    });
+    privateApi.post('/transaction-templates', async (req, res: Res) => {
+      const input = check(templateInput, req.body);
+      res.status(201).json(await command(req, res, 'template.create', input,
+        client => createTemplate(client, scope(res).workspaceId, input)));
+    });
+    privateApi.post('/transaction-templates/:id/archive', async (req, res: Res) => {
+      const templateId = id(req);
+      const input = check(templateArchive, req.body);
+      res.json(await command(req, res, 'template.archive', { templateId, ...input },
+        client => archiveTemplate(client, scope(res).workspaceId, templateId, input.version)));
     });
   }
   api.use(privateApi);

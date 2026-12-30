@@ -468,6 +468,102 @@ try {
   await button('Archive series',reminderPanel+' article button');
   await check(visibleReminder,'visible archived series without controls',reminderPanel,reminderTitle,'2028-03-31','2028-02-29',true);
   pass('monthly reminder create, February clamp, March anchor restore and archive');
+  current='M3 template draft review, manual save and stale reference';
+  await nav('/app/transaction-templates','Transaction templates');
+  const templatePanel='section[aria-label="Manual transaction templates"]';
+  const templateTitle='Fictional browser template';
+  const staleTitle='Fictional stale browser template';
+  const templateNote='Fictional template-only note';
+  const newTemplate=templatePanel+' > form';
+  async function makeTemplate(title){
+   await check(s=>[...document.querySelectorAll(s+' select[name=accountId] option')].some(node=>node.textContent==='M2 Statement Cash')
+    && [...document.querySelectorAll(s+' select[name=categoryId] option')].some(node=>node.textContent==='Groceries'),
+    'template account and category available',newTemplate);
+   await fill(newTemplate+' input[name=title]',title);
+   await fill(newTemplate+' select[name=accountId]',{text:'M2 Statement Cash'});
+   await fill(newTemplate+' select[name=categoryId]',{text:'Groceries'});
+   await fill(newTemplate+' input[name=amount]','11.05');
+   await fill(newTemplate+' textarea[name=notes]',templateNote);
+   await button('Create template',newTemplate+' button');
+   await check((s,title)=>{
+    const visible=node=>node.getClientRects().length>0&&!node.closest('[hidden]')&&getComputedStyle(node).visibility==='visible';
+    return [...document.querySelectorAll(s+' article')].some(row=>visible(row)
+     && [...row.querySelectorAll('h2')].some(node=>visible(node)&&node.innerText.trim()===title)
+     && [...row.querySelectorAll('.money')].some(node=>visible(node)&&node.innerText.trim()==='₹11.05'));
+   },'visible template with exact amount',templatePanel,title);
+  }
+  async function matchingTemplatePostings(){
+   return evaluate(async note=>{
+    const response=await fetch('/api/v1/transactions?search='+encodeURIComponent(note));
+    const body=await response.json();
+    return [response.status,body.items?.map(item=>[item.kind,item.amountPaise,item.notes,item.accountName,item.categoryName]),
+     body.nextCursor??null];
+   },templateNote);
+  }
+  await makeTemplate(templateTitle);
+  assert.deepEqual(await matchingTemplatePostings(),[200,[],null]);
+  const istToday=()=>evaluate(()=>{
+   const parts=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'})
+    .formatToParts(new Date());
+   return ['year','month','day'].map(key=>parts.find(part=>part.type===key).value).join('-');
+  });
+  const beforeOpen=await istToday();
+  await button('Open transaction draft',templatePanel+' article button');
+  await check(()=>{
+   const dialog=document.querySelector('dialog[open]');
+   if(!dialog?.getClientRects().length||dialog.closest('[hidden]')||getComputedStyle(dialog).visibility!=='visible') return false;
+   return dialog.querySelector('input[name=amount]')?.value==='11.05'
+    && dialog.querySelector('select[name=accountId]')?.selectedOptions[0]?.textContent==='M2 Statement Cash'
+    && dialog.querySelector('select[name=categoryId]')?.selectedOptions[0]?.textContent==='Groceries'
+    && dialog.querySelector('input[name=kind]:checked')?.closest('label')?.textContent.trim()==='Expense'
+    && dialog.querySelector('textarea[name=notes]')?.value==='Fictional template-only note';
+  },'visible prefilled expense draft');
+  const selectedDay=await evaluate(()=>document.querySelector('dialog[open] input[name=occurredAt]').value.slice(0,10));
+  assert.ok([beforeOpen,await istToday()].includes(selectedDay));
+  assert.deepEqual(await matchingTemplatePostings(),[200,[],null]);
+  await click('dialog [aria-label="Close dialog"]');
+  await noDialog();
+  assert.deepEqual(await matchingTemplatePostings(),[200,[],null]);
+
+  await button('Open transaction draft',templatePanel+' article button');
+  await fill('dialog[open] input[name=amount]','0');
+  await button('Save transaction','dialog[open] button[type=submit]');
+  await check(()=>[...document.querySelectorAll('dialog[open] [role=alert]')].some(node=>
+   node.getClientRects().length&&!node.closest('[hidden]')&&node.innerText.includes('positive INR amount')),
+   'normal transaction rejects zero amount');
+  assert.deepEqual(await matchingTemplatePostings(),[200,[],null]);
+  await fill('dialog[open] input[name=amount]','11.05');
+  await button('Save transaction','dialog[open] button[type=submit]');
+  await noDialog();
+  const postedTemplateResult=[200,[['expense','1105',templateNote,'M2 Statement Cash','Groceries']],null];
+  assert.deepEqual(await matchingTemplatePostings(),postedTemplateResult);
+  assert.deepEqual(await matchingTemplatePostings(),postedTemplateResult);
+
+  await click(templatePanel+' article input[type=checkbox]');
+  await button('Archive template',templatePanel+' article button');
+  await check(s=>[...document.querySelectorAll(s+' article')].some(row=>row.getClientRects().length&&!row.closest('[hidden]')
+   &&getComputedStyle(row).visibility==='visible'
+   &&row.querySelector('h2')?.innerText.trim()==='Fictional browser template'
+   &&row.innerText.includes('Archived · read-only')&&row.querySelectorAll('form,button').length===0),
+   'visible archived template with no actions',templatePanel);
+
+  await makeTemplate(staleTitle);
+  assert.equal(await evaluate(async()=>{
+   const me=await (await fetch('/api/v1/auth/me')).json();
+   const categories=await (await fetch('/api/v1/categories')).json();
+   const category=categories.items.find(item=>item.name==='Groceries'&&item.kind==='expense');
+   if(!category) return 0;
+   return (await fetch('/api/v1/categories/'+category.id,{method:'PATCH',
+    headers:{'Content-Type':'application/json','X-CSRF-Token':me.csrfToken,'Idempotency-Key':crypto.randomUUID()},
+    body:JSON.stringify({version:category.version,name:'Fictional revised template category'})})).status;
+  }),200);
+  await button('Open transaction draft',templatePanel+' article button');
+  await check(()=>[...document.querySelectorAll('main [role=alert]')].some(node=>node.getClientRects().length
+   &&!node.closest('[hidden]')&&getComputedStyle(node).visibility==='visible'&&node.innerText.includes('original account or category changed')),
+   'visible stale-reference refusal');
+  await noDialog();
+  assert.deepEqual(await matchingTemplatePostings(),[200,[['expense','1105',templateNote,'M2 Statement Cash','Fictional revised template category']],null]);
+  pass('template prefill and cancel preserve ledger, normal manual save posts once, archive and changed-reference denial');
   await storage();
   await signOut();
 
@@ -539,12 +635,26 @@ try {
    return [response.status,body.items?.length];
   }),[200,0]);
   pass('second owner cannot read the first owner’s recurring reminders');
+  current='M3 second owner transaction template isolation';
+  await nav('/app/transaction-templates','Transaction templates');
+  await check(s=>{
+   const visible=node=>node.getClientRects().length>0&&!node.closest('[hidden]')&&getComputedStyle(node).visibility==='visible';
+   const panel=[...document.querySelectorAll(s)].find(visible);
+   return Boolean(panel&&[...panel.querySelectorAll('p')].some(node=>visible(node)&&node.innerText.trim()==='No transaction templates yet.')
+    && panel.querySelectorAll('article').length===0);
+  },'second owner template panel is visibly empty',templatePanel);
+  assert.deepEqual(await evaluate(async()=>{
+   const response=await fetch('/api/v1/transaction-templates');
+   const body=await response.json();
+   return [response.status,body.items?.length];
+  }),[200,0]);
+  pass('second owner cannot read the first owner’s transaction templates');
   await signOut();
   pass('category report, signed reconciliation, and second-owner isolation');
  } else if(input.stage==='restart'){
   current='persisted sign-in, ledger and preferences';
   await signIn(input.email,input.password);
-  assert.equal(await evaluate(()=>document.querySelectorAll('nav[aria-label="Workspace navigation"] a[href="/app/import"], nav[aria-label="Workspace navigation"] a[href="/app/reports/categories"], nav[aria-label="Workspace navigation"] a[href="/app/reconciliation"], nav[aria-label="Workspace navigation"] a[href="/app/budgets"], nav[aria-label="Workspace navigation"] a[href="/app/goals"], nav[aria-label="Workspace navigation"] a[href="/app/planned-payments"], nav[aria-label="Workspace navigation"] a[href="/app/recurring-reminders"]').length),0);
+  assert.equal(await evaluate(()=>document.querySelectorAll('nav[aria-label="Workspace navigation"] a[href="/app/import"], nav[aria-label="Workspace navigation"] a[href="/app/reports/categories"], nav[aria-label="Workspace navigation"] a[href="/app/reconciliation"], nav[aria-label="Workspace navigation"] a[href="/app/budgets"], nav[aria-label="Workspace navigation"] a[href="/app/goals"], nav[aria-label="Workspace navigation"] a[href="/app/planned-payments"], nav[aria-label="Workspace navigation"] a[href="/app/recurring-reminders"], nav[aria-label="Workspace navigation"] a[href="/app/transaction-templates"]').length),0);
   assert.deepEqual(await evaluate(async()=>{
    const me=await (await fetch('/api/v1/auth/me')).json();
    const reports=await fetch('/api/v1/reports/categories');
@@ -553,11 +663,12 @@ try {
    const goals=await fetch('/api/v1/goals');
    const plans=await fetch('/api/v1/planned-payments');
    const reminders=await fetch('/api/v1/recurring-reminders');
+   const templates=await fetch('/api/v1/transaction-templates');
    return [Boolean(me.features?.reconciliation),reports.status,Boolean(me.features?.labels),
     Boolean(me.features?.personalCsv),csv.status,Boolean(me.features?.budgets),budgets.status,
     Boolean(me.features?.goals),goals.status,Boolean(me.features?.plannedPayments),plans.status,
-    Boolean(me.features?.recurringReminders),reminders.status];
-  }),[false,404,false,false,404,false,404,false,404,false,404,false,404]);
+    Boolean(me.features?.recurringReminders),reminders.status,Boolean(me.features?.transactionTemplates),templates.status];
+  }),[false,404,false,false,404,false,404,false,404,false,404,false,404,false,404]);
   await month();
   await metric('₹180.00','₹30.00');
   await nav('/app/preferences','Settings');

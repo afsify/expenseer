@@ -3,6 +3,8 @@ import type { FormEvent, ReactNode } from 'react';
 import { accountKinds, transactionKinds } from '../shared/contracts.ts';
 import type { Account, Category, Identity, Transaction, TransactionInput, TransactionKind } from '../shared/contracts.ts';
 import { postingDateBounds, rupeeInput } from '../shared/money.ts';
+import { hasTemplateReferences } from '../shared/transaction-templates.ts';
+import type { TemplateDraft } from '../shared/transaction-templates.ts';
 import { useRequest, useSubmission } from './api.ts';
 import type { PostingRequest } from './posting-attempts.ts';
 import { accountLabels, Empty, fullDate, kindLabels, localDateTime, Money, Status } from './widgets.tsx';
@@ -55,15 +57,18 @@ export function CategoryForm({ identity, category, done }: { identity: Identity;
 
 export type SubmitPosting = (request: PostingRequest) => Promise<string>;
 
-export function PostingForm({ item, submit, busy, onCreateAccount }: {
-  item?: Transaction; submit: SubmitPosting; busy: boolean; onCreateAccount: () => void;
+export function PostingForm({ item, draft, submit, busy, onCreateAccount }: {
+  item?: Transaction; draft?: TemplateDraft; submit: SubmitPosting; busy: boolean; onCreateAccount: () => void;
 }) {
-  const [kind, setKind] = useState<TransactionKind>(item?.kind ?? 'expense');
+  const [kind, setKind] = useState<TransactionKind>(item?.kind ?? draft?.kind ?? 'expense');
   const accounts = useRequest<{ items: Account[] }>('/accounts');
   const categories = useRequest<{ items: Category[] }>('/categories');
   const [error, setError] = useState('');
   if (!accounts.data || !categories.data) {
     return <Status error={accounts.error ?? categories.error} retry={() => { accounts.retry(); categories.retry(); }} />;
+  }
+  if (draft && !hasTemplateReferences(draft, accounts.data.items, categories.data.items)) {
+    return <p role="alert">The template account or category changed. Close this draft and create a new template.</p>;
   }
   const eligible = accounts.data.items.filter(account => !account.archivedAt || account.id === item?.accountId || account.id === item?.destinationId);
   const categoryOptions = categories.data.items.filter(category => category.kind === kind && (!category.archivedAt || category.id === item?.categoryId));
@@ -93,21 +98,21 @@ export function PostingForm({ item, submit, busy, onCreateAccount }: {
     <fieldset className="type-picker"><legend>Type</legend>
       {transactionKinds.map(option => <label key={option}><input type="radio" name="kind" checked={kind === option} onChange={() => setKind(option)} />{kindLabels[option]}</label>)}
     </fieldset>
-    <label>Amount (₹)<input name="amount" inputMode="decimal" placeholder="0.00" required maxLength={17} defaultValue={item && rupeeInput(item.amountPaise)} /></label>
+    <label>Amount (₹)<input name="amount" inputMode="decimal" placeholder="0.00" required maxLength={17} defaultValue={item ? rupeeInput(item.amountPaise) : draft && rupeeInput(draft.amountPaise)} /></label>
     <div className="form-columns">
-      <label>{kind === 'transfer' ? 'From account' : 'Account'}<select name="accountId" defaultValue={item?.accountId ?? ''} required>
+      <label>{kind === 'transfer' ? 'From account' : 'Account'}<select name="accountId" defaultValue={item?.accountId ?? draft?.accountId ?? ''} required>
         <option value="" disabled>Choose account</option>{options}
       </select></label>
       {kind === 'transfer' ? <label>To account<select name="destinationId" defaultValue={item?.destinationId ?? ''} required>
         <option value="" disabled>Choose destination</option>{options}
-      </select></label> : <label>Category<select key={kind} name="categoryId" defaultValue={item?.categoryId ?? ''} required>
+      </select></label> : <label>Category<select key={kind} name="categoryId" defaultValue={item?.categoryId ?? (draft?.kind === kind ? draft?.categoryId : undefined) ?? ''} required>
         <option value="" disabled>{categoryOptions.length ? 'Choose category' : 'No active categories'}</option>
         {categoryOptions.map(category => <option key={category.id} value={category.id}>{category.name}{category.archivedAt ? ' (archived)' : ''}</option>)}
       </select></label>}
     </div>
     <label>Date and time (IST)<input name="occurredAt" type="datetime-local" min={bounds.min} max={bounds.max}
       required defaultValue={existingDate ?? localDateTime()} /></label>
-    <label>Notes <small>(optional)</small><textarea name="notes" rows={2} maxLength={500} defaultValue={item?.notes} /></label>
+    <label>Notes <small>(optional)</small><textarea name="notes" rows={2} maxLength={500} defaultValue={item?.notes ?? draft?.notes} /></label>
     {kind === 'transfer' && eligible.length < 2 && <p className="local-notice">Add a second active account to record a transfer.</p>}
     {error && <p role="alert" className="error-message">{error}</p>}
     <button className="button primary" type="submit" disabled={busy || (kind === 'transfer' ? eligible.length < 2 : !categoryOptions.length)}>

@@ -20,6 +20,8 @@ import { Budgets } from './m3/Budgets.tsx';
 import { Goals } from './m3/Goals.tsx';
 import { PlannedPayments } from './m3/PlannedPayments.tsx';
 import { RecurringReminders } from './m3/RecurringReminders.tsx';
+import { TransactionTemplates } from './m3/TransactionTemplates.tsx';
+import type { TemplateDraft } from '../shared/transaction-templates.ts';
 import { reconciliationMenuItem } from './m2/reconciliation-controller.ts';
 
 const menu = [
@@ -29,7 +31,7 @@ const menu = [
 ] as const;
 
 type Selection =
-  | { kind: 'add'; title: string; separate?: boolean }
+  | { kind: 'add'; title: string; separate?: boolean; draft?: TemplateDraft }
   | { kind: 'account-form'; title: string; account?: Account }
   | { kind: 'account'; title: string; id: string }
   | { kind: 'category'; title: string; category?: Category }
@@ -285,7 +287,7 @@ function Operations({ signOut }: { signOut: () => void }) {
   </main>;
 }
 
-type WorkspaceIdentity = Identity & { features?: { reconciliation?: boolean; personalCsv?: boolean; labels?: boolean; budgets?: boolean; goals?: boolean; plannedPayments?: boolean; recurringReminders?: boolean } };
+type WorkspaceIdentity = Identity & { features?: { reconciliation?: boolean; personalCsv?: boolean; labels?: boolean; budgets?: boolean; goals?: boolean; plannedPayments?: boolean; recurringReminders?: boolean; transactionTemplates?: boolean } };
 
 export function Workspace({ enableCsvImport = false, enableCategoryReports = false, enableReconciliation = false }: {
   enableCsvImport?: boolean; enableCategoryReports?: boolean; enableReconciliation?: boolean;
@@ -392,7 +394,8 @@ export function Workspace({ enableCsvImport = false, enableCategoryReports = fal
     ...(identity.features?.budgets === true ? [{ path: '/app/budgets', name: 'Budgets', icon: '₹' }] : []),
     ...(identity.features?.goals === true ? [{ path: '/app/goals', name: 'Goals', icon: '◎' }] : []),
     ...(identity.features?.plannedPayments === true ? [{ path: '/app/planned-payments', name: 'Planned payments', icon: '◷' }] : []),
-    ...(identity.features?.recurringReminders === true ? [{ path: '/app/recurring-reminders', name: 'Monthly reminders', icon: '↻' }] : [])];
+    ...(identity.features?.recurringReminders === true ? [{ path: '/app/recurring-reminders', name: 'Monthly reminders', icon: '↻' }] : []),
+    ...(identity.features?.transactionTemplates === true ? [{ path: '/app/transaction-templates', name: 'Templates', icon: '▤' }] : [])];
   const active = workspaceMenu.some(item => item.path === path) ? path : '/app';
 
   return <div className="workspace">
@@ -433,6 +436,9 @@ export function Workspace({ enableCsvImport = false, enableCategoryReports = fal
         <PlannedPayments key={identity.csrfToken} csrf={identity.csrfToken} revision={revision} />}
       {active === '/app/recurring-reminders' && identity.features?.recurringReminders === true &&
         <RecurringReminders key={identity.csrfToken} csrf={identity.csrfToken} revision={revision} />}
+      {active === '/app/transaction-templates' && identity.features?.transactionTemplates === true &&
+        <TransactionTemplates key={identity.csrfToken} csrf={identity.csrfToken} revision={revision}
+          onUse={draft => select({ kind: 'add', title: 'Review transaction draft', draft })} />}
       {active === '/app/preferences' && <Preferences identity={identity} update={showArchivedAccounts =>
         setAuth(current => current && current.posting === posting
           ? { ...current, identity: { ...current.identity, showArchivedAccounts } } : current)} signOut={() => void signOut()} />}
@@ -443,7 +449,7 @@ export function Workspace({ enableCsvImport = false, enableCategoryReports = fal
       {modalAttempts.length > 0 && <PostingRetries attempts={modalAttempts} busy={busy} retry={retry} />}
       {selection.kind === 'add' && (modalAttempts.length > 0
         ? <button className="button primary" disabled={busy} onClick={() => select({ ...selection, separate: true })}>Start a separate transaction</button>
-        : <PostingForm submit={submitPosting} busy={busy} onCreateAccount={() => select({ kind: 'account-form', title: 'Add account' })} />)}
+        : <PostingForm draft={selection.draft} key={selection.draft?.id} submit={submitPosting} busy={busy} onCreateAccount={() => select({ kind: 'account-form', title: 'Add account' })} />)}
       {selection.kind === 'account-form' && <AccountForm identity={identity} account={selection.account} done={saved} />}
       {selection.kind === 'category' && <CategoryForm identity={identity} category={selection.category} done={saved} />}
       {selection.kind === 'account' && <AccountDetail id={selection.id} identity={identity} select={select} changed={changed} />}
