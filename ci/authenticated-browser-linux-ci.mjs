@@ -113,7 +113,18 @@ try {
   return reply.result.value;
  };
  const check=(fn,label,...args)=>until(()=>evaluate(fn,...args),label);
- const heading=title=>check(t=>document.querySelector('h1')?.textContent?.includes(t),'heading '+title,title);
+ function headingProbe(title){
+  const headings=[...document.querySelectorAll('h1')].filter(node=>
+   node.getClientRects().length>0&&!node.closest('[hidden]')&&getComputedStyle(node).visibility==='visible');
+  if(title!==null) return headings.some(node=>node.innerText.includes(title));
+  const path=location.pathname;
+  const text=headings[0]?.innerText.trim();
+  return {
+   path:path==='/sign-in'?'sign-in':path==='/app'?'workspace':'other',
+   heading:text==='Overview'?'overview':text==='Welcome back'?'welcome':text?'other':'absent',
+  };
+ }
+ const heading=title=>check(headingProbe,'heading '+title,title);
  const open=async(path,title)=>{await command('Page.navigate',{url:origin+path});await heading(title);};
  async function click(selector,label) {
   await check((s,t)=>[...document.querySelectorAll(s)].some(e=>e.getClientRects().length&&!e.matches(':disabled')&&(!t||e.textContent.trim().includes(t))),label??selector,selector,label);
@@ -150,14 +161,7 @@ try {
    await heading('Overview');
   } catch(error) {
    if(signInProbe){
-    const screen=await evaluate(()=>{
-     const path=location.pathname;
-     const heading=document.querySelector('h1')?.textContent?.trim();
-     return {
-      path:path==='/sign-in'?'sign-in':path==='/app'?'workspace':'other',
-      heading:heading==='Overview'?'overview':heading==='Welcome back'?'welcome':heading?'other':'absent',
-     };
-    }).catch(()=>null);
+    const screen=await evaluate(headingProbe,null).catch(()=>null);
     const path=['sign-in','workspace','other'].includes(screen?.path)?screen.path:'unavailable';
     const knownHeading=['overview','welcome','other','absent'].includes(screen?.heading)?screen.heading:'unavailable';
     console.log('M2 sign-in diagnostic '+JSON.stringify({...signInProbe,path,heading:knownHeading}));
