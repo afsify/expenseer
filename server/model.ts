@@ -15,6 +15,10 @@ export async function runCommand<T>(pool: Pool, command: Command, execute: (clie
   const identity = [scope.workspaceId, scope.userId, operation, key];
   const requestHash = sha256(JSON.stringify(payload));
   return inTransaction(pool, async client => {
+    // Take the snapshot after obtaining the lock, even if the server default differs.
+    await client.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended('expenseer:workspace-mutation:v1:' || ($1::uuid)::text, 0))",
+      [scope.workspaceId]);
     const insert = await client.query(`INSERT INTO idempotency_keys (workspace_id, user_id, operation, key, request_hash)
       VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING`, [...identity, requestHash]);
     if (!insert.rowCount) {

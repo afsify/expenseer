@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 import { useEffect, useLayoutEffect, useState } from 'react';
 import type { MouseEvent } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -10,7 +11,9 @@ function currentPath() {
   return normalizePath(window.location.pathname);
 }
 
-function App() {
+export function App({ enableCsvImport = false, enableCategoryReports = false, enableReconciliation = false }: {
+  enableCsvImport?: boolean; enableCategoryReports?: boolean; enableReconciliation?: boolean;
+}) {
   const [path, setPath] = useState(currentPath);
   const [focusPage, setFocusPage] = useState(false);
   const route = resolveRoute(path);
@@ -49,11 +52,15 @@ function App() {
     setPath(next);
   }
 
-  if (workspace) return <Workspace />;
+  if (workspace) return <Workspace enableCsvImport={enableCsvImport} enableCategoryReports={enableCategoryReports}
+    enableReconciliation={enableReconciliation} />;
   return <div onClick={navigate}>
     {route.kind === 'auth' ? <AuthPage key={route.entry} entry={route.entry} /> :
       route.kind === 'home' || route.kind === 'demo' ? <PublicPage example={route.kind === 'demo'} /> : <NotFoundPage />}
   </div>;
 }
 
-createRoot(document.getElementById('root')!).render(<App />);
+createRoot(document.getElementById('root')!).render(<App
+  enableCsvImport={import.meta.env.VITE_EXPENSEER_M2_CSV_IMPORT === '1'}
+  enableCategoryReports={import.meta.env.VITE_EXPENSEER_M2_CATEGORY_REPORTS === '1'}
+  enableReconciliation={import.meta.env.VITE_EXPENSEER_M2_RECONCILIATION === '1'} />);

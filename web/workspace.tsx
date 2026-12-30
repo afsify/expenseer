@@ -9,6 +9,12 @@ import type { SubmitPosting } from './forms.tsx';
 import { emptyPostingSnapshot } from './posting-attempts.ts';
 import type { PostingAttempts } from './posting-attempts.ts';
 import { accountLabels, Brand, dayStart, Empty, kindLabels, LedgerRows, Metrics, Modal, Money, Status } from './widgets.tsx';
+import { ImportReview } from './m2/ImportReview.tsx';
+import { importMenuItem, importSession } from './m2/import-navigation.ts';
+import { CategoryReport } from './m2/CategoryReport.tsx';
+import { reportMenuItem } from './m2/report-controller.ts';
+import { ReconcileStatement } from './m2/ReconcileStatement.tsx';
+import { reconciliationMenuItem } from './m2/reconciliation-controller.ts';
 
 const menu = [
   { path: '/app', name: 'Overview', icon: '◫' }, { path: '/app/accounts', name: 'Accounts', icon: '▤' },
@@ -273,8 +279,12 @@ function Operations({ signOut }: { signOut: () => void }) {
   </main>;
 }
 
-export function Workspace() {
-  const [auth, setAuth] = useState<{ identity: Identity; posting: PostingAttempts | null } | null>(null);
+type WorkspaceIdentity = Identity & { features?: { reconciliation?: boolean } };
+
+export function Workspace({ enableCsvImport = false, enableCategoryReports = false, enableReconciliation = false }: {
+  enableCsvImport?: boolean; enableCategoryReports?: boolean; enableReconciliation?: boolean;
+}) {
+  const [auth, setAuth] = useState<{ identity: WorkspaceIdentity; posting: PostingAttempts | null } | null>(null);
   const identity = auth?.identity;
   const posting = auth?.posting;
   const [failure, setFailure] = useState('');
@@ -290,7 +300,7 @@ export function Workspace() {
 
   useEffect(() => {
     const cancel = new AbortController();
-    api<Identity>('/auth/me', { signal: cancel.signal }).then(
+    api<WorkspaceIdentity>('/auth/me', { signal: cancel.signal }).then(
       value => {
         // Each authenticated workspace owns attempts bound to its server session's CSRF token.
         if (!cancel.signal.aborted) setAuth({ identity: value, posting: value.isAdmin ? null : postingSession(value.csrfToken) });
@@ -368,14 +378,19 @@ export function Workspace() {
     const path = '/transactions/' + selection.id;
     return attempt.path === path || attempt.path === path + '/void';
   });
-  const active = menu.some(item => item.path === path) ? path : '/app';
+  const csvSession = importSession(identity, enableCsvImport);
+  const reportSession = importSession(identity, enableCategoryReports);
+  const reconciliationSession = importSession(identity, enableReconciliation && identity.features?.reconciliation === true);
+  const workspaceMenu = [...menu, ...(csvSession ? [importMenuItem] : []), ...(reportSession ? [reportMenuItem] : []),
+    ...(reconciliationSession ? [reconciliationMenuItem] : [])];
+  const active = workspaceMenu.some(item => item.path === path) ? path : '/app';
 
   return <div className="workspace">
     <a className="skip-link" href="#workspace-main">Skip to content</a>
     <aside className="sidebar">
       <Brand />
       <div className="workspace-name"><span className="avatar" aria-hidden="true">{identity.name.slice(0, 1).toUpperCase()}</span><span>{identity.workspaceName}<small>Free workspace</small></span></div>
-      <nav aria-label="Workspace navigation">{menu.map(item => <a key={item.path} href={item.path} aria-current={active === item.path ? 'page' : undefined}
+      <nav aria-label="Workspace navigation">{workspaceMenu.map(item => <a key={item.path} href={item.path} aria-current={active === item.path ? 'page' : undefined}
         onClick={event => {
           if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) { event.preventDefault(); navigate(item.path); }
         }}>
@@ -385,6 +400,17 @@ export function Workspace() {
     <main id="workspace-main" className="workspace-main" tabIndex={-1}>
       {logoutFailure && <p role="alert" className="error-message">{logoutFailure}</p>}
       {unresolved.length > 0 && <div className="panel"><PostingRetries attempts={unresolved} busy={busy} retry={retry} /></div>}
+      {csvSession && <div hidden={active !== importMenuItem.path}>
+        <div className="page-heading"><div><h1>CSV imports</h1>
+          <p>Reloading or leaving this workspace clears the retry state. If an import outcome is unclear, check Activity before starting over.</p>
+        </div><button type="button" className="button secondary" onClick={() => navigate('/app/transactions')}>Check activity</button></div>
+        <ImportReview sessionKey={csvSession.sessionKey} csrf={csvSession.csrf} />
+      </div>}
+      {reportSession && active === reportMenuItem.path &&
+        <CategoryReport key={JSON.stringify([reportSession.sessionKey, reportSession.csrf])} />}
+      {reconciliationSession && active === reconciliationMenuItem.path &&
+        <ReconcileStatement key={JSON.stringify([reconciliationSession.sessionKey, reconciliationSession.csrf])}
+          csrf={reconciliationSession.csrf} revision={revision} />}
       {active === '/app' && <Overview identity={identity} revision={revision} select={select} navigate={navigate} />}
       {active === '/app/accounts' && <AccountPage identity={identity} revision={revision} select={select} />}
       {active === '/app/transactions' && <LedgerPage revision={revision} select={select} />}

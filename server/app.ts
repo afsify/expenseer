@@ -13,12 +13,19 @@ import { account, accounts, categories, createAccount, createCategory, runComman
 import type { Scope } from './model.ts';
 import { fixedWindow, matchesToken, readSessionCookie } from './security.ts';
 import * as schema from './validation.ts';
+import { runCsvImportCommand } from './m2/csv-command.ts';
+import { loadBoundedImportSnapshot } from './m2/csv-snapshot.ts';
+import { previewCsvImport } from './m2/csv-preview.ts';
+import { readCategoryReport } from './m2/category-query.ts';
+import { readStatementComparison } from './m2/reconciliation-query.ts';
 
-type Options = { pool: Pool; origin: string; localTest: boolean; staticDirectory?: string; hostedIngressToken?: string };
+type Options = { pool: Pool; origin: string; localTest: boolean; staticDirectory?: string; hostedIngressToken?: string;
+  enableCsvImport?: boolean; enableCategoryReports?: boolean; enableReconciliation?: boolean };
 type State = { session?: Session; token?: string; scope?: Scope };
 type Res = Response<unknown, State>;
 const unsafe = (method: string) => !['GET', 'HEAD', 'OPTIONS'].includes(method);
-export function createApp({ pool, origin, localTest, staticDirectory, hostedIngressToken }: Options) {
+export function createApp({ pool, origin, localTest, staticDirectory, hostedIngressToken,
+  enableCsvImport = false, enableCategoryReports = false, enableReconciliation = false }: Options) {
   const app = express();
   const api = express.Router();
   const auth = express.Router();
@@ -154,9 +161,11 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
   });
 
   auth.get('/me', authenticated, (_req, res: Res) => {
-    const { name, workspaceName, plan, showArchivedAccounts, csrfToken, isAdmin } = res.locals.session!;
+    const { name, workspaceId, workspaceName, plan, showArchivedAccounts, csrfToken, isAdmin } = res.locals.session!;
     res.json({ name, workspaceName, plan, showArchivedAccounts, csrfToken, isAdmin,
-      currency: CURRENCY, locale: LOCALE, timeZone: TIME_ZONE });
+      currency: CURRENCY, locale: LOCALE, timeZone: TIME_ZONE,
+      ...(!hosted && enableReconciliation && workspaceId && !isAdmin && plan === 'free' ? { features: { reconciliation: true } } : {}),
+    });
   });
 
   auth.post('/logout', authenticated, async (_req, res: Res) => {
@@ -267,6 +276,28 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
     res.json(await command(req, res, 'transaction.void', { transactionId, ...input },
       client => voidTransaction(client, scope(res).workspaceId, transactionId, input.version)));
   });
+  if (!hosted && enableCsvImport) {
+    privateApi.post('/imports/csv/preview', async (req, res: Res) => {
+      const result = await previewCsvImport(pool, scope(res), req.body);
+      res.status(result.ok ? 200 : 400).json(result);
+    });
+    privateApi.post('/imports/csv/confirm', async (req, res: Res) => {
+      const key = check(schema.identifier, req.get('Idempotency-Key'));
+      const receipt = await runCsvImportCommand(pool, scope(res), key, req.body, loadBoundedImportSnapshot);
+      res.status(201).json(receipt);
+    });
+  }
+  if (!hosted && enableCategoryReports) {
+    privateApi.get('/reports/categories', async (req, res: Res) => {
+      res.json(await readCategoryReport(pool, scope(res), req.query));
+    });
+  }
+  if (!hosted && enableReconciliation) {
+    // POST keeps statement balances out of URLs and uses the standard CSRF guard.
+    privateApi.post('/accounts/:id/reconcile', async (req, res: Res) => {
+      res.json(await readStatementComparison(pool, scope(res), req.params.id, req.body));
+    });
+  }
   api.use(privateApi);
   api.use((_req, _res, next) => next(new HttpError(404, 'not_found', 'This API route is unavailable.')));
   app.use('/api/v1', api);

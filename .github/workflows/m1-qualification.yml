@@ -1,16 +1,22 @@
-# Manual qualification of the M1 source snapshot with the historical posting-date fix.
-name: Expenseer M1 synthetic qualification
+# Manual local-synthetic qualification of the assembled Expenseer source.
+name: Expenseer M1 and M2 synthetic qualification
 on: workflow_dispatch
 permissions:
   contents: read
 jobs:
   synthetic:
-    if: github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch
+    if: github.ref_type == 'branch' && github.ref_name == 'm2-qualification'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
       HOST: 127.0.0.1
       PORT: '4173'
+      EXPENSEER_M2_CSV_IMPORT: '0'
+      EXPENSEER_M2_CATEGORY_REPORTS: '0'
+      EXPENSEER_M2_RECONCILIATION: '0'
+      VITE_EXPENSEER_M2_CSV_IMPORT: '0'
+      VITE_EXPENSEER_M2_CATEGORY_REPORTS: '0'
+      VITE_EXPENSEER_M2_RECONCILIATION: '0'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -25,7 +31,7 @@ jobs:
           test "$(node --version)" = v22.23.5
           test "$(id -u)" -ne 0
           test ! -e .env && test ! -L .env
-          printf '%s  %s\n' 'c972ec53da0075c77687d97851a54573703de1b066f54d93935ff0f670300371' ci/authenticated-browser-linux-ci.mjs | sha256sum --check --status
+          printf '%s  %s\n' '8bbe26d16262e98e26fc84fe8b6b55bf4e56ed50e2a1dde4969f42e9aacd5c65' ci/authenticated-browser-linux-ci.mjs | sha256sum --check --status
           browser=$(command -v google-chrome)
           test -x "$(realpath "$browser")"
       - name: Build verified PostgreSQL 17.12 in runner scratch space
@@ -68,13 +74,14 @@ jobs:
           test "$("$bin/postgres" --version)" = 'postgres (PostgreSQL) 17.12'
           printf 'EXPENSEER_PG_BUILD_ROOT=%s\nEXPENSEER_PG_BIN=%s\n' "$pgroot" "$bin" >> "$GITHUB_ENV"
           keep=1
-      - name: Install locked dependencies and check M1 source
+      - name: Install locked dependencies and check assembled M1 and M2 source
         id: m1_build
         shell: bash
         run: |
           set -euo pipefail
           npm ci --no-audit --no-fund
           npm test
+          node --experimental-test-isolation=none --test tests/m2-csv-format.test.ts tests/m2-csv-resolve.test.ts tests/m2-csv-duplicates.test.ts tests/m2-csv-plan.test.ts tests/m2-csv-review-controller.test.ts tests/m2-category-report.test.ts tests/m2-reconciliation.test.ts tests/m2-integration.test.ts tests/m2-reconciliation-api.test.ts tests/m2-reconciliation-ui.test.ts
           npm run typecheck
           npm run lint
           npm run build
@@ -159,6 +166,12 @@ jobs:
           grep -Fxq '# fail 0' "$work/db-suite.log"
           grep -Fxq '# cancelled 0' "$work/db-suite.log"
           grep -Fxq '# skipped 0' "$work/db-suite.log"
+          if ! TEST_DATABASE_URL="postgres://expenseer_test:$test_db@127.0.0.1:55432/expenseer_test" EXPENSEER_CI_M2_DISPOSABLE=1 node --experimental-test-isolation=none --test tests/m2-postgres.test.ts >"$work/m2-db.log" 2>&1; then
+            grep -E '^# (tests|pass|fail|cancelled|skipped) [0-9]+$' "$work/m2-db.log" || true
+            exit 1
+          fi
+          for count in 'tests 1' 'pass 1' 'fail 0' 'cancelled 0' 'skipped 0'; do grep -Fxq "# $count" "$work/m2-db.log"; done
+          printf '%s\n' 'PASS M2 PostgreSQL workspace lock, stale review, replay and comparison'
           unset test_db
           dev_url="postgres://expenseer_dev:$dev@127.0.0.1:55432/expenseer_dev"
           unset dev
@@ -187,6 +200,12 @@ jobs:
           stop_app
           start_app
           smoke restart desktop "$desktop_pw"
+          stop_app
+          VITE_EXPENSEER_M2_CSV_IMPORT=1 VITE_EXPENSEER_M2_CATEGORY_REPORTS=1 VITE_EXPENSEER_M2_RECONCILIATION=1 ./node_modules/.bin/vite build
+          export EXPENSEER_M2_CSV_IMPORT=1 EXPENSEER_M2_CATEGORY_REPORTS=1 EXPENSEER_M2_RECONCILIATION=1
+          start_app
+          printf '{"stage":"m2","email":"smoke-desktop-%s@example.test","password":"%s","otherEmail":"smoke-mobile-%s@example.test","otherPassword":"%s"}\n' "$suffix" "$desktop_pw" "$suffix" "$mobile_pw" |
+            node ci/authenticated-browser-linux-ci.mjs
           unset dev_url desktop_pw mobile_pw
       - name: Qualify managed PostgreSQL TLS and restricted startup
         if: ${{ !cancelled() && steps.pg_build.outcome == 'success' && steps.m1_build.outcome == 'success' }}
