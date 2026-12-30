@@ -18,14 +18,18 @@ import { loadBoundedImportSnapshot } from './m2/csv-snapshot.ts';
 import { previewCsvImport } from './m2/csv-preview.ts';
 import { readCategoryReport } from './m2/category-query.ts';
 import { readStatementComparison } from './m2/reconciliation-query.ts';
+import { readPersonalCsv } from './m2/personal-export.ts';
+import { assignmentInput, createLabel, labelInput, readTransactionLabels, setTransactionLabel } from './m2/labels.ts';
 
 type Options = { pool: Pool; origin: string; localTest: boolean; staticDirectory?: string; hostedIngressToken?: string;
-  enableCsvImport?: boolean; enableCategoryReports?: boolean; enableReconciliation?: boolean };
+  enableCsvImport?: boolean; enableCategoryReports?: boolean; enableReconciliation?: boolean; enablePersonalCsv?: boolean;
+  enableLabels?: boolean };
 type State = { session?: Session; token?: string; scope?: Scope };
 type Res = Response<unknown, State>;
 const unsafe = (method: string) => !['GET', 'HEAD', 'OPTIONS'].includes(method);
 export function createApp({ pool, origin, localTest, staticDirectory, hostedIngressToken,
-  enableCsvImport = false, enableCategoryReports = false, enableReconciliation = false }: Options) {
+  enableCsvImport = false, enableCategoryReports = false, enableReconciliation = false, enablePersonalCsv = false,
+  enableLabels = false }: Options) {
   const app = express();
   const api = express.Router();
   const auth = express.Router();
@@ -162,9 +166,14 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
 
   auth.get('/me', authenticated, (_req, res: Res) => {
     const { name, workspaceId, workspaceName, plan, showArchivedAccounts, csrfToken, isAdmin } = res.locals.session!;
+    const features = {
+      ...(!hosted && enableReconciliation && workspaceId && !isAdmin && plan === 'free' ? { reconciliation: true } : {}),
+      ...(!hosted && enablePersonalCsv && workspaceId && !isAdmin && plan === 'free' ? { personalCsv: true } : {}),
+      ...(!hosted && enableLabels && workspaceId && !isAdmin && plan === 'free' ? { labels: true } : {}),
+    };
     res.json({ name, workspaceName, plan, showArchivedAccounts, csrfToken, isAdmin,
       currency: CURRENCY, locale: LOCALE, timeZone: TIME_ZONE,
-      ...(!hosted && enableReconciliation && workspaceId && !isAdmin && plan === 'free' ? { features: { reconciliation: true } } : {}),
+      ...(Object.keys(features).length ? { features } : {}),
     });
   });
 
@@ -296,6 +305,30 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
     // POST keeps statement balances out of URLs and uses the standard CSRF guard.
     privateApi.post('/accounts/:id/reconcile', async (req, res: Res) => {
       res.json(await readStatementComparison(pool, scope(res), req.params.id, req.body));
+    });
+  }
+  if (!hosted && enablePersonalCsv) {
+    privateApi.get('/exports/personal.csv', async (req, res: Res) => {
+      if (Object.keys(req.query).length) throw new HttpError(400, 'invalid_input', 'Personal CSV export accepts no filters.');
+      const csv = await readPersonalCsv(pool, scope(res));
+      res.set({ 'Cache-Control': 'private, no-store', 'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': 'attachment; filename="expenseer-personal.csv"' }).send(csv);
+    });
+  }
+  if (!hosted && enableLabels) {
+    privateApi.post('/labels', async (req, res: Res) => {
+      const input = check(labelInput, req.body);
+      res.status(201).json(await command(req, res, 'label.create', input,
+        client => createLabel(client, scope(res).workspaceId, input.name)));
+    });
+    privateApi.get('/transactions/:id/labels', async (req, res: Res) => {
+      res.json(await readTransactionLabels(pool, scope(res).workspaceId, id(req)));
+    });
+    privateApi.patch('/transactions/:id/labels', async (req, res: Res) => {
+      const transactionId = id(req);
+      const input = check(assignmentInput, req.body);
+      res.json(await command(req, res, 'transaction.label', { transactionId, ...input },
+        client => setTransactionLabel(client, scope(res).workspaceId, transactionId, input)));
     });
   }
   api.use(privateApi);

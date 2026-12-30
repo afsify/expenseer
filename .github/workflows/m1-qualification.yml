@@ -5,7 +5,7 @@ permissions:
   contents: read
 jobs:
   synthetic:
-    if: github.ref_type == 'branch' && github.ref_name == 'm2-qualification'
+    if: github.ref_type == 'branch' && github.ref_name == 'm2-export-labels-qualification'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -14,6 +14,8 @@ jobs:
       EXPENSEER_M2_CSV_IMPORT: '0'
       EXPENSEER_M2_CATEGORY_REPORTS: '0'
       EXPENSEER_M2_RECONCILIATION: '0'
+      EXPENSEER_M2_PERSONAL_CSV: '0'
+      EXPENSEER_M2_LABELS: '0'
       VITE_EXPENSEER_M2_CSV_IMPORT: '0'
       VITE_EXPENSEER_M2_CATEGORY_REPORTS: '0'
       VITE_EXPENSEER_M2_RECONCILIATION: '0'
@@ -31,7 +33,7 @@ jobs:
           test "$(node --version)" = v22.23.5
           test "$(id -u)" -ne 0
           test ! -e .env && test ! -L .env
-          printf '%s  %s\n' '472dd514aef1aaaefff61c7f771d7cb868c4fe5aa5de951ef16d35626620b638' ci/authenticated-browser-linux-ci.mjs | sha256sum --check --status
+          printf '%s  %s\n' '7d32de550b2874f0550421a906205ad2ef28b62242c95313414e9e5fdbb7920d' ci/authenticated-browser-linux-ci.mjs | sha256sum --check --status
           browser=$(command -v google-chrome)
           test -x "$(realpath "$browser")"
       - name: Install locked dependencies and check assembled M1 and M2 source
@@ -41,6 +43,7 @@ jobs:
           set -euo pipefail
           npm ci --no-audit --no-fund
           npm test
+          node --experimental-test-isolation=none --test tests/m2-personal-export.test.ts
           node --experimental-test-isolation=none --test tests/m2-csv-format.test.ts tests/m2-csv-resolve.test.ts tests/m2-csv-duplicates.test.ts tests/m2-csv-plan.test.ts tests/m2-csv-review-controller.test.ts tests/m2-category-report.test.ts tests/m2-reconciliation.test.ts tests/m2-integration.test.ts tests/m2-reconciliation-api.test.ts tests/m2-reconciliation-ui.test.ts
           npm run typecheck
           npm run lint
@@ -172,6 +175,12 @@ jobs:
           fi
           for count in 'tests 1' 'pass 1' 'fail 0' 'cancelled 0' 'skipped 0'; do grep -Fxq "# $count" "$work/m2-db.log"; done
           printf '%s\n' 'PASS M2 PostgreSQL workspace lock, stale review, replay and comparison'
+          if ! TEST_DATABASE_URL="postgres://expenseer_test:$test_db@127.0.0.1:55432/expenseer_test" EXPENSEER_CI_M2_DISPOSABLE=1 node --experimental-test-isolation=none --test tests/m2-labels-postgres.test.ts >"$work/m2-labels.log" 2>&1; then
+            grep -E '^# (tests|pass|fail|cancelled|skipped) [0-9]+$' "$work/m2-labels.log" || true
+            exit 1
+          fi
+          for count in 'tests 2' 'pass 2' 'fail 0' 'cancelled 0' 'skipped 0'; do grep -Fxq "# $count" "$work/m2-labels.log"; done
+          printf '%s\n' 'PASS M2 labels, runtime scope and personal CSV coexistence'
           unset test_db
           dev_url="postgres://expenseer_dev:$dev@127.0.0.1:55432/expenseer_dev"
           unset dev
@@ -203,6 +212,7 @@ jobs:
           stop_app
           VITE_EXPENSEER_M2_CSV_IMPORT=1 VITE_EXPENSEER_M2_CATEGORY_REPORTS=1 VITE_EXPENSEER_M2_RECONCILIATION=1 ./node_modules/.bin/vite build
           export EXPENSEER_M2_CSV_IMPORT=1 EXPENSEER_M2_CATEGORY_REPORTS=1 EXPENSEER_M2_RECONCILIATION=1
+          export EXPENSEER_M2_PERSONAL_CSV=1 EXPENSEER_M2_LABELS=1
           start_app
           printf '{"stage":"m2","email":"smoke-desktop-%s@example.test","password":"%s","otherEmail":"smoke-mobile-%s@example.test","otherPassword":"%s"}\n' "$suffix" "$desktop_pw" "$suffix" "$mobile_pw" |
             node ci/authenticated-browser-linux-ci.mjs

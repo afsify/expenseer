@@ -36,6 +36,8 @@ const app = createApp({
   enableCsvImport: config.localTest && process.env.EXPENSEER_M2_CSV_IMPORT === '1',
   enableCategoryReports: config.localTest && process.env.EXPENSEER_M2_CATEGORY_REPORTS === '1',
   enableReconciliation: config.localTest && process.env.EXPENSEER_M2_RECONCILIATION === '1',
+  enablePersonalCsv: config.localTest && process.env.EXPENSEER_M2_PERSONAL_CSV === '1',
+  enableLabels: config.localTest && process.env.EXPENSEER_M2_LABELS === '1',
   staticDirectory: fileURLToPath(new URL('../dist/', import.meta.url)),
 });
 const server = app.listen(config.port, config.host, () => console.log('Expenseer M1 listening at ' + config.origin));

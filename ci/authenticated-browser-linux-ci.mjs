@@ -279,11 +279,65 @@ try {
    const amounts=[...document.querySelectorAll('section[aria-label="Statement balance comparison"] dd')].map(node=>node.textContent);
    return JSON.stringify(amounts)===JSON.stringify(['−₹20.00','−₹17.05','−₹2.95']);
   },'M2 exact signed statement, ledger and variance');
+  current='M2 labels and personal CSV';
+  await nav('/app/transactions','Activity');
+  await fill('input[name=search]','M2 Statement Cash');
+  await button('Apply filters');
+  await button('Groceries','.history-results .ledger-row');
+  const labels='dialog section[aria-label="Transaction labels"]';
+  await fill(labels+' input','Fictional travel label');
+  await button('Create label',labels+' button');
+  await check(()=>[...document.querySelectorAll('dialog section[aria-label="Transaction labels"] option')]
+   .some(option=>option.textContent==='Fictional travel label'),'M2 workspace label created');
+  await fill(labels+' select',{text:'Fictional travel label'});
+  await button('Attach label',labels+' button');
+  await check(()=>Boolean(document.querySelector('dialog button[aria-label="Remove label Fictional travel label"]')),
+   'M2 transaction label attached');
+  await click('dialog button[aria-label="Remove label Fictional travel label"]');
+  await check(()=>document.querySelector('dialog section[aria-label="Transaction labels"]')?.innerText.includes('No labels attached.'),
+   'M2 transaction label removed');
+  await click('dialog [aria-label="Close dialog"]');
+  await nav('/app/preferences','Settings');
+  await evaluate(()=>{
+   const upstream=window.fetch.bind(window);
+   const clickLink=HTMLAnchorElement.prototype.click;
+   window.m2CsvExport=null;
+   window.fetch=async(resource,options)=>{
+    const response=await upstream(resource,options);
+    if(resource==='/api/v1/exports/personal.csv'){
+     const csv=await response.clone().text();
+     window.m2CsvExport={
+      status:response.status,
+      attachment:response.headers.get('content-disposition')==='attachment; filename="expenseer-personal.csv"',
+      privateCache:response.headers.get('cache-control')==='private, no-store',
+      account:csv.includes('M2 Statement Cash'), money:csv.includes('"12.05"'),
+      noLabel:!csv.includes('Fictional travel label'),
+     };
+    }
+    return response;
+   };
+   HTMLAnchorElement.prototype.click=function(){
+    if(this.download==='expenseer-personal.csv'&&this.href.startsWith('blob:')) return;
+    return clickLink.call(this);
+   };
+  });
+  await button('Download personal CSV');
+  await check(()=>document.querySelector('section[aria-label="Personal CSV export"]')?.innerText.includes('Personal CSV download started.'),
+   'M2 Settings CSV download initiated');
+  assert.deepEqual(await evaluate(()=>window.m2CsvExport),{
+   status:200,attachment:true,privateCache:true,account:true,money:true,noLabel:true,
+  });
+  pass('label create, attach and remove, and owner CSV attachment via Settings');
   await storage();
   await signOut();
 
   current='M2 second owner and signed-out isolation';
   await signIn(input.otherEmail,input.otherPassword);
+  assert.deepEqual(await evaluate(async()=>{
+   const response=await fetch('/api/v1/exports/personal.csv');
+   const csv=await response.text();
+   return [response.status,csv.includes('Smoke Cash'),csv.includes('M2 Statement Cash')];
+  }),[200,true,false]);
   await nav('/app/reconciliation','Reconcile statements');
   await check(()=>document.querySelectorAll('section[aria-label="Statement balance comparison"] option').length>1,
    'second owner accounts');
@@ -305,8 +359,10 @@ try {
   assert.deepEqual(await evaluate(async()=>{
    const me=await (await fetch('/api/v1/auth/me')).json();
    const reports=await fetch('/api/v1/reports/categories');
-   return [Boolean(me.features?.reconciliation),reports.status];
-  }),[false,404]);
+   const csv=await fetch('/api/v1/exports/personal.csv');
+   return [Boolean(me.features?.reconciliation),reports.status,Boolean(me.features?.labels),
+    Boolean(me.features?.personalCsv),csv.status];
+  }),[false,404,false,false,404]);
   await month();
   await metric('₹180.00','₹30.00');
   await nav('/app/preferences','Settings');

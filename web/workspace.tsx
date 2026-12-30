@@ -14,6 +14,8 @@ import { importMenuItem, importSession } from './m2/import-navigation.ts';
 import { CategoryReport } from './m2/CategoryReport.tsx';
 import { reportMenuItem } from './m2/report-controller.ts';
 import { ReconcileStatement } from './m2/ReconcileStatement.tsx';
+import { PersonalCsvDownload } from './m2/PersonalCsvDownload.tsx';
+import { TransactionLabelEditor } from './m2/TransactionLabelEditor.tsx';
 import { reconciliationMenuItem } from './m2/reconciliation-controller.ts';
 
 const menu = [
@@ -279,7 +281,7 @@ function Operations({ signOut }: { signOut: () => void }) {
   </main>;
 }
 
-type WorkspaceIdentity = Identity & { features?: { reconciliation?: boolean } };
+type WorkspaceIdentity = Identity & { features?: { reconciliation?: boolean; personalCsv?: boolean; labels?: boolean } };
 
 export function Workspace({ enableCsvImport = false, enableCategoryReports = false, enableReconciliation = false }: {
   enableCsvImport?: boolean; enableCategoryReports?: boolean; enableReconciliation?: boolean;
@@ -418,6 +420,8 @@ export function Workspace({ enableCsvImport = false, enableCategoryReports = fal
       {active === '/app/preferences' && <Preferences identity={identity} update={showArchivedAccounts =>
         setAuth(current => current && current.posting === posting
           ? { ...current, identity: { ...current.identity, showArchivedAccounts } } : current)} signOut={() => void signOut()} />}
+      {active === '/app/preferences' && identity.features?.personalCsv === true &&
+        <PersonalCsvDownload key={identity.csrfToken} />}
     </main>
     {selection && <Modal key={selection.kind + ('id' in selection ? selection.id : '')} title={selection.title} onClose={close}>
       {modalAttempts.length > 0 && <PostingRetries attempts={modalAttempts} busy={busy} retry={retry} />}
@@ -427,7 +431,10 @@ export function Workspace({ enableCsvImport = false, enableCategoryReports = fal
       {selection.kind === 'account-form' && <AccountForm identity={identity} account={selection.account} done={saved} />}
       {selection.kind === 'category' && <CategoryForm identity={identity} category={selection.category} done={saved} />}
       {selection.kind === 'account' && <AccountDetail id={selection.id} identity={identity} select={select} changed={changed} />}
-      {selection.kind === 'transaction' && modalAttempts.length === 0 && <PostingDetail id={selection.id} submit={submitPosting} busy={busy} close={close} />}
+      {selection.kind === 'transaction' && modalAttempts.length === 0 && <PostingDetail id={selection.id}
+        submit={submitPosting} busy={busy} close={close} revision={revision}
+        labels={identity.features?.labels === true && <TransactionLabelEditor transactionId={selection.id}
+          csrf={identity.csrfToken} revision={revision} changed={changed} />} />}
     </Modal>}
   </div>;
 }

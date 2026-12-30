@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { FormEvent } from 'react';
+import type { FormEvent, ReactNode } from 'react';
 import { accountKinds, transactionKinds } from '../shared/contracts.ts';
 import type { Account, Category, Identity, Transaction, TransactionInput, TransactionKind } from '../shared/contracts.ts';
 import { postingDateBounds, rupeeInput } from '../shared/money.ts';
@@ -116,8 +116,10 @@ export function PostingForm({ item, submit, busy, onCreateAccount }: {
   </form>;
 }
 
-export function PostingDetail({ id, submit, busy, close }: { id: string; submit: SubmitPosting; busy: boolean; close: () => void }) {
-  const result = useRequest<Transaction>('/transactions/' + id);
+export function PostingDetail({ id, submit, busy, close, revision, labels }: {
+  id: string; submit: SubmitPosting; busy: boolean; close: () => void; revision?: number; labels?: ReactNode;
+}) {
+  const result = useRequest<Transaction>('/transactions/' + id, revision);
   const [error, setError] = useState('');
   const [view, setView] = useState<'detail' | 'edit' | 'void'>('detail');
   if (!result.data) return <Status error={result.error} retry={result.retry} />;
@@ -145,6 +147,7 @@ export function PostingDetail({ id, submit, busy, close }: { id: string; submit:
       <dt>Date and time</dt><dd>{fullDate.format(new Date(item.occurredAt))} IST</dd>
       <dt>Notes</dt><dd>{item.notes || '—'}</dd><dt>Status</dt><dd>{item.voidedAt ? 'Voided' : 'Active'}</dd>
     </dl>
+    {labels}
     {!item.voidedAt && <div className="actions">
       <button className="button primary" onClick={() => setView('edit')}>Edit transaction</button>
       <button className="button secondary" onClick={() => setView('void')}>Void transaction</button>
