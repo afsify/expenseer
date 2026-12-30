@@ -25,7 +25,7 @@ jobs:
           test "$(node --version)" = v22.23.5
           test "$(id -u)" -ne 0
           test ! -e .env && test ! -L .env
-          printf '%s  %s\n' '0c7eb67bdb68b0eab0a455be70306083e88a6f620e2acd76e48911a4f3d29144' ci/authenticated-browser-linux-ci.mjs | sha256sum --check --status
+          printf '%s  %s\n' 'c972ec53da0075c77687d97851a54573703de1b066f54d93935ff0f670300371' ci/authenticated-browser-linux-ci.mjs | sha256sum --check --status
           browser=$(command -v google-chrome)
           test -x "$(realpath "$browser")"
       - name: Build verified PostgreSQL 17.12 in runner scratch space

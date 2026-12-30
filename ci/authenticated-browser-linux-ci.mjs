@@ -240,7 +240,7 @@ try {
    };
   });
   const fillPosting=async(kind,amount,notes)=>{
-   await click('dialog input[type=radio][value='+kind+']');
+   await click('dialog .type-picker label',{income:'Income',expense:'Expense',transfer:'Transfer'}[kind]);
    await fill('dialog input[name=amount]',amount);
    await fill('dialog select[name=accountId]',{text:'Smoke Cash'});
    if(kind==='transfer') await fill('dialog select[name=destinationId]',{text:'Smoke Savings'});
