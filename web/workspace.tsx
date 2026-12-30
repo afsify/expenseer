@@ -17,6 +17,7 @@ import { ReconcileStatement } from './m2/ReconcileStatement.tsx';
 import { PersonalCsvDownload } from './m2/PersonalCsvDownload.tsx';
 import { TransactionLabelEditor } from './m2/TransactionLabelEditor.tsx';
 import { Budgets } from './m3/Budgets.tsx';
+import { Goals } from './m3/Goals.tsx';
 import { reconciliationMenuItem } from './m2/reconciliation-controller.ts';
 
 const menu = [
@@ -282,7 +283,7 @@ function Operations({ signOut }: { signOut: () => void }) {
   </main>;
 }
 
-type WorkspaceIdentity = Identity & { features?: { reconciliation?: boolean; personalCsv?: boolean; labels?: boolean; budgets?: boolean } };
+type WorkspaceIdentity = Identity & { features?: { reconciliation?: boolean; personalCsv?: boolean; labels?: boolean; budgets?: boolean; goals?: boolean } };
 
 export function Workspace({ enableCsvImport = false, enableCategoryReports = false, enableReconciliation = false }: {
   enableCsvImport?: boolean; enableCategoryReports?: boolean; enableReconciliation?: boolean;
@@ -386,7 +387,8 @@ export function Workspace({ enableCsvImport = false, enableCategoryReports = fal
   const reconciliationSession = importSession(identity, enableReconciliation && identity.features?.reconciliation === true);
   const workspaceMenu = [...menu, ...(csvSession ? [importMenuItem] : []), ...(reportSession ? [reportMenuItem] : []),
     ...(reconciliationSession ? [reconciliationMenuItem] : []),
-    ...(identity.features?.budgets === true ? [{ path: '/app/budgets', name: 'Budgets', icon: '₹' }] : [])];
+    ...(identity.features?.budgets === true ? [{ path: '/app/budgets', name: 'Budgets', icon: '₹' }] : []),
+    ...(identity.features?.goals === true ? [{ path: '/app/goals', name: 'Goals', icon: '◎' }] : [])];
   const active = workspaceMenu.some(item => item.path === path) ? path : '/app';
 
   return <div className="workspace">
@@ -421,6 +423,8 @@ export function Workspace({ enableCsvImport = false, enableCategoryReports = fal
       {active === '/app/categories' && <CategoryPage identity={identity} revision={revision} select={select} changed={changed} />}
       {active === '/app/budgets' && identity.features?.budgets === true &&
         <Budgets key={identity.csrfToken} csrf={identity.csrfToken} revision={revision} />}
+      {active === '/app/goals' && identity.features?.goals === true &&
+        <Goals key={identity.csrfToken} csrf={identity.csrfToken} revision={revision} />}
       {active === '/app/preferences' && <Preferences identity={identity} update={showArchivedAccounts =>
         setAuth(current => current && current.posting === posting
           ? { ...current, identity: { ...current.identity, showArchivedAccounts } } : current)} signOut={() => void signOut()} />}

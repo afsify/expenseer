@@ -350,6 +350,41 @@ try {
     && row.textContent.includes('Remaining');
   },'updated August budget and remaining balance',budgetPanel);
   pass('monthly budget create, usage and update through authenticated UI');
+  current='M3 manual savings goal create, progress and archive';
+  await nav('/app/goals','Savings goals');
+  const goalPanel='section[aria-label="Manual savings goals"]';
+  const goalTitle='Fictional browser savings goal';
+  const goalDate='2028-02-29';
+  function visibleGoal(s,title,status,amounts,date,editable){
+   const visible=node=>node.getClientRects().length>0&&!node.closest('[hidden]')&&getComputedStyle(node).visibility==='visible';
+   const panel=[...document.querySelectorAll(s)].find(visible);
+   const row=panel&&[...panel.querySelectorAll('article')].filter(visible)
+    .find(node=>[...node.querySelectorAll('h2')].some(h=>visible(h)&&h.innerText.trim()===title));
+   if(!row) return false;
+   const actual=[...row.querySelectorAll('dd .money')].filter(visible).map(node=>node.innerText.trim());
+   const time=[...row.querySelectorAll('time')].find(visible);
+   return [...row.querySelectorAll('p')].some(node=>visible(node)&&node.innerText.trim()===status)
+    && JSON.stringify(actual)===JSON.stringify(amounts)
+    && time?.dateTime===date && time.innerText.trim()===date
+    && (editable?row.querySelectorAll('form').length===2:row.querySelectorAll('form').length===0);
+  }
+  const newGoal=goalPanel+' > form';
+  await fill(newGoal+' input[name=title]',goalTitle);
+  await fill(newGoal+' input[name=target]','20.00');
+  await fill(newGoal+' input[name=saved]','5.25');
+  await fill(newGoal+' input[name=targetDate]',goalDate);
+  await button('Create goal',newGoal+' button');
+  await check(visibleGoal,'manual goal with exact remainder and target date',goalPanel,goalTitle,
+   'In progress',['₹20.00','₹5.25','₹14.75'],goalDate,true);
+  await fill(goalPanel+' article input[name=saved]','22.01');
+  await button('Save goal changes',goalPanel+' article button');
+  await check(visibleGoal,'manual savings exceed target with zero remaining',goalPanel,goalTitle,
+   'Target reached',['₹20.00','₹22.01','₹0.00'],goalDate,true);
+  await click(goalPanel+' article input[type=checkbox]');
+  await button('Archive goal',goalPanel+' article button');
+  await check(visibleGoal,'archived goal retains money and date and removes edit controls',goalPanel,goalTitle,
+   'Archived · read-only',['₹20.00','₹22.01','₹0.00'],goalDate,false);
+  pass('manual savings goal exact progress, target reached, and archived read-only UI');
   await storage();
   await signOut();
 
@@ -379,20 +414,36 @@ try {
    'second owner has no August budgets',budgetPanel);
   assert.equal(await evaluate(s=>document.querySelectorAll(s+' .detail-list').length,budgetPanel),0);
   pass('second owner cannot see the first owner’s August budget');
+  current='M3 second owner savings goal isolation';
+  await nav('/app/goals','Savings goals');
+  await check(s=>{
+   const visible=node=>node.getClientRects().length>0&&!node.closest('[hidden]')&&getComputedStyle(node).visibility==='visible';
+   const panel=[...document.querySelectorAll(s)].find(visible);
+   return Boolean(panel&&[...panel.querySelectorAll('p')].some(node=>visible(node)&&node.innerText.trim()==='No savings goals yet.')
+    && panel.querySelectorAll('article').length===0);
+  },'second owner goal panel is visibly empty',goalPanel);
+  assert.deepEqual(await evaluate(async()=>{
+   const response=await fetch('/api/v1/goals');
+   const body=await response.json();
+   return [response.status,body.items?.length];
+  }),[200,0]);
+  pass('second owner cannot read the first owner’s manual savings goal');
   await signOut();
   pass('category report, signed reconciliation, and second-owner isolation');
  } else if(input.stage==='restart'){
   current='persisted sign-in, ledger and preferences';
   await signIn(input.email,input.password);
-  assert.equal(await evaluate(()=>document.querySelectorAll('nav[aria-label="Workspace navigation"] a[href="/app/import"], nav[aria-label="Workspace navigation"] a[href="/app/reports/categories"], nav[aria-label="Workspace navigation"] a[href="/app/reconciliation"], nav[aria-label="Workspace navigation"] a[href="/app/budgets"]').length),0);
+  assert.equal(await evaluate(()=>document.querySelectorAll('nav[aria-label="Workspace navigation"] a[href="/app/import"], nav[aria-label="Workspace navigation"] a[href="/app/reports/categories"], nav[aria-label="Workspace navigation"] a[href="/app/reconciliation"], nav[aria-label="Workspace navigation"] a[href="/app/budgets"], nav[aria-label="Workspace navigation"] a[href="/app/goals"]').length),0);
   assert.deepEqual(await evaluate(async()=>{
    const me=await (await fetch('/api/v1/auth/me')).json();
    const reports=await fetch('/api/v1/reports/categories');
    const csv=await fetch('/api/v1/exports/personal.csv');
    const budgets=await fetch('/api/v1/budgets?month=2026-08');
+   const goals=await fetch('/api/v1/goals');
    return [Boolean(me.features?.reconciliation),reports.status,Boolean(me.features?.labels),
-    Boolean(me.features?.personalCsv),csv.status,Boolean(me.features?.budgets),budgets.status];
-  }),[false,404,false,false,404,false,404]);
+    Boolean(me.features?.personalCsv),csv.status,Boolean(me.features?.budgets),budgets.status,
+    Boolean(me.features?.goals),goals.status];
+  }),[false,404,false,false,404,false,404,false,404]);
   await month();
   await metric('₹180.00','₹30.00');
   await nav('/app/preferences','Settings');

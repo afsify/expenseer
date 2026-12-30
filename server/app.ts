@@ -21,16 +21,17 @@ import { readStatementComparison } from './m2/reconciliation-query.ts';
 import { readPersonalCsv } from './m2/personal-export.ts';
 import { assignmentInput, createLabel, labelInput, readTransactionLabels, setTransactionLabel } from './m2/labels.ts';
 import { budgetInput, budgetQuery, readBudgets, saveBudget } from './m3/budgets.ts';
+import { archiveGoal, createGoal, goalArchive, goalEdit, goalInput, readGoals, updateGoal } from './m3/goals.ts';
 
 type Options = { pool: Pool; origin: string; localTest: boolean; staticDirectory?: string; hostedIngressToken?: string;
   enableCsvImport?: boolean; enableCategoryReports?: boolean; enableReconciliation?: boolean; enablePersonalCsv?: boolean;
-  enableLabels?: boolean; enableBudgets?: boolean };
+  enableLabels?: boolean; enableBudgets?: boolean; enableGoals?: boolean };
 type State = { session?: Session; token?: string; scope?: Scope };
 type Res = Response<unknown, State>;
 const unsafe = (method: string) => !['GET', 'HEAD', 'OPTIONS'].includes(method);
 export function createApp({ pool, origin, localTest, staticDirectory, hostedIngressToken,
   enableCsvImport = false, enableCategoryReports = false, enableReconciliation = false, enablePersonalCsv = false,
-  enableLabels = false, enableBudgets = false }: Options) {
+  enableLabels = false, enableBudgets = false, enableGoals = false }: Options) {
   const app = express();
   const api = express.Router();
   const auth = express.Router();
@@ -172,6 +173,7 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
       ...(!hosted && enablePersonalCsv && workspaceId && !isAdmin && plan === 'free' ? { personalCsv: true } : {}),
       ...(!hosted && enableLabels && workspaceId && !isAdmin && plan === 'free' ? { labels: true } : {}),
       ...(!hosted && enableBudgets && workspaceId && !isAdmin && plan === 'free' ? { budgets: true } : {}),
+      ...(!hosted && localTest && enableGoals && workspaceId && !isAdmin && plan === 'free' ? { goals: true } : {}),
     };
     res.json({ name, workspaceName, plan, showArchivedAccounts, csrfToken, isAdmin,
       currency: CURRENCY, locale: LOCALE, timeZone: TIME_ZONE,
@@ -341,6 +343,28 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
     privateApi.patch('/budgets', async (req, res: Res) => {
       const input = check(budgetInput, req.body);
       res.json(await command(req, res, 'budget.save', input, client => saveBudget(client, scope(res).workspaceId, input)));
+    });
+  }
+  if (!hosted && localTest && enableGoals) {
+    privateApi.get('/goals', async (_req, res: Res) => {
+      res.json(await readGoals(pool, scope(res).workspaceId));
+    });
+    privateApi.post('/goals', async (req, res: Res) => {
+      const input = check(goalInput, req.body);
+      res.status(201).json(await command(req, res, 'goal.create', input,
+        client => createGoal(client, scope(res).workspaceId, input)));
+    });
+    privateApi.patch('/goals/:id', async (req, res: Res) => {
+      const goalId = id(req);
+      const input = check(goalEdit, req.body);
+      res.json(await command(req, res, 'goal.update', { goalId, ...input },
+        client => updateGoal(client, scope(res).workspaceId, goalId, input)));
+    });
+    privateApi.post('/goals/:id/archive', async (req, res: Res) => {
+      const goalId = id(req);
+      const input = check(goalArchive, req.body);
+      res.json(await command(req, res, 'goal.archive', { goalId, ...input },
+        client => archiveGoal(client, scope(res).workspaceId, goalId, input.version)));
     });
   }
   api.use(privateApi);
