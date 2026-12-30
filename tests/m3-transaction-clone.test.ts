@@ -77,7 +77,7 @@ test('clone is a gated detail-to-new-form transition with normal save and a clos
   assert.match(form, /defaultValue=\{existingDate \?\? localDateTime\(\)\}/);
   assert.match(form, /path: item \? '\/transactions\/' \+ item.id : '\/transactions', method: item \? 'PATCH' : 'POST'/);
   const workspace = read('web/workspace.tsx');
-  assert.match(workspace, /VITE_EXPENSEER_M3_TRANSACTION_CLONE === '1'/);
+  assert.match(workspace, /if \(!posting \|\| import\.meta\.env\.VITE_EXPENSEER_M3_TRANSACTION_CLONE !== '1'\) return;/);
   assert.match(workspace, /syntheticCodes === true/);
   assert.match(workspace, /onClone=\{cloneSession === posting && posting/);
   assert.match(workspace, /kind: 'add', title: 'Review cloned transaction draft', clone/);
