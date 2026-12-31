@@ -495,7 +495,7 @@ export function Workspace({ enableCsvImport = false, enableCategoryReports = fal
       {modalAttempts.length > 0 && <PostingRetries attempts={modalAttempts} busy={busy} retry={retry} />}
       {selection.kind === 'add' && (modalAttempts.length > 0
         ? <button className="button primary" disabled={busy} onClick={() => select({ ...selection, separate: true })}>Start a separate transaction</button>
-        : <PostingForm enableCategoryRules={identity.features?.categoryRules === true} draft={selection.draft} clone={selection.clone} onCancelClone={close} key={selection.draft?.id} submit={submitPosting} busy={busy} onCreateAccount={() => select({ kind: 'account-form', title: 'Add account' })} />)}
+        : <PostingForm draft={selection.draft} clone={selection.clone} enableCategoryRules={identity.features?.categoryRules === true} onCancelClone={close} key={selection.draft?.id} submit={submitPosting} busy={busy} onCreateAccount={() => select({ kind: 'account-form', title: 'Add account' })} />)}
       {selection.kind === 'account-form' && <AccountForm identity={identity} account={selection.account} done={saved} />}
       {selection.kind === 'category' && <CategoryForm identity={identity} category={selection.category} done={saved} />}
       {selection.kind === 'account' && <AccountDetail id={selection.id} identity={identity} select={select} changed={changed} />}
