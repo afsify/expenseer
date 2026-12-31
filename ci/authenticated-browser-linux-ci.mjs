@@ -718,8 +718,8 @@ try {
   assert.notEqual(draftDate.slice(0,10),'2000-01-15');
   assert.equal(await evaluate(()=>document.querySelector('dialog[open] section[aria-label="Transaction labels"]')===null),true);
   assert.deepEqual(await evaluate(()=>window.cloneWrites),[]);
-  const accountId=cloneFixture.source.accountId, monthOfClone=draftDate.slice(0,7);
-  const beforeClone=await financialCloneSnapshot(monthOfClone,accountId);
+  const cloneAccountId=cloneFixture.source.accountId, monthOfClone=draftDate.slice(0,7);
+  const beforeClone=await financialCloneSnapshot(monthOfClone,cloneAccountId);
   assert.deepEqual(beforeClone.slice(0,2),[200,200]);
   await evaluate(()=>{window.cloneLoseNext=true;});
   await button('Save transaction','dialog[open] button[type=submit]');
@@ -734,10 +734,10 @@ try {
   assert.match(cloneWrite.id,/^[a-f0-9-]{36}$/);
   assert.notEqual(cloneWrite.key,cloneFixture.sourceKey);
   assert.notEqual(cloneWrite.id,cloneFixture.source.id);
-  assert.deepEqual(cloneWrite.body,{kind:'income',accountId,categoryId:cloneFixture.source.categoryId,
+  assert.deepEqual(cloneWrite.body,{kind:'income',accountId:cloneAccountId,categoryId:cloneFixture.source.categoryId,
    amount:'13.07',occurredAt:draftDate+':00+05:30',notes:cloneFixture.source.notes});
   assert.deepEqual(await searchClonePostings(cloneFixture.source.notes),[200,[cloneFixture.source.id,cloneWrite.id].sort()]);
-  const afterClone=await financialCloneSnapshot(monthOfClone,accountId);
+  const afterClone=await financialCloneSnapshot(monthOfClone,cloneAccountId);
   assert.deepEqual(afterClone,[200,200,(BigInt(beforeClone[2])+1307n).toString(),beforeClone[3],
    (BigInt(beforeClone[4])+1307n).toString(),(BigInt(beforeClone[5])+1307n).toString()]);
   assert.deepEqual(await evaluate(async (source,created)=>{
@@ -773,7 +773,7 @@ try {
   await click('dialog [aria-label="Close dialog"]');
   await noDialog();
   assert.equal(await evaluate(()=>window.cloneWrites.length),2);
-  assert.deepEqual(await financialCloneSnapshot(monthOfClone,accountId),afterClone);
+  assert.deepEqual(await financialCloneSnapshot(monthOfClone,cloneAccountId),afterClone);
   pass('clone keeps source and labels, cancels without POST, posts once by same-key retry, and refuses archived, transfer and voided sources');
   await storage();
   await signOut();
