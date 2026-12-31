@@ -970,6 +970,10 @@ try {
   await signOut();
 
   current='M2 second owner and signed-out isolation';
+  // The application enforces 300 API requests per IP per 60 seconds. The long first-owner
+  // synthetic journey and the second owner share the runner's loopback IP. Give the
+  // second owner a fresh rate window without weakening any production limit.
+  await delay(61_000);
   await signIn(input.otherEmail,input.otherPassword);
   assert.deepEqual(await evaluate(async()=>{
    const response=await fetch('/api/v1/exports/personal.csv');
@@ -1096,7 +1100,13 @@ try {
    current='M3 second owner category rule isolation';
    await nav('/app/preferences','Settings');
    const savedRulePanel='section[aria-label="Category suggestion rules"]';
-   await check(s=>document.querySelector(s+' > form')?.getClientRects().length>0,'second owner rule settings loaded',savedRulePanel);
+   try {
+    await check(s=>document.querySelector(s+' > form')?.getClientRects().length>0,'second owner rule settings loaded',savedRulePanel);
+   } catch (error) {
+    const statuses=await evaluate(async()=>Promise.all(['/api/v1/auth/me','/api/v1/categories','/api/v1/category-rules'].map(async path=>(await fetch(path)).status)));
+    console.log('Second-owner rule readiness HTTP status classes:',statuses.map(statusClass));
+    throw error;
+   }
    assert.equal(await evaluate(s=>document.querySelectorAll(s+' article').length,savedRulePanel),0);
    assert.deepEqual(await evaluate(async savedRuleId=>{
     const savedRuleMe=await (await fetch('/api/v1/auth/me')).json();
