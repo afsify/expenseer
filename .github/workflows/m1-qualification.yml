@@ -5,7 +5,7 @@ permissions:
   contents: read
 jobs:
   synthetic:
-    if: github.ref_type == 'branch' && github.ref_name == 'm3-deterministic-category-rules-qualification'
+    if: github.ref_type == 'branch' && github.ref_name == 'm3-managed-preview-integration-qualification'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -63,6 +63,8 @@ jobs:
           node --experimental-test-isolation=none --test tests/m3-transaction-clone.test.ts
           node --experimental-test-isolation=none --test tests/m3-saved-history-filters.test.ts
           node --experimental-test-isolation=none --test tests/m3-category-rules.test.ts
+          node --experimental-test-isolation=none --test tests/preview-gateway.test.ts
+          node --experimental-test-isolation=none --test tests/preview-provisioning.test.ts
           npm run typecheck
           npm run lint
           npm run build

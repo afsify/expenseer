@@ -3,11 +3,11 @@ import type { Pool, PoolClient } from 'pg';
 import { checkServerIdentity } from 'node:tls';
 import type { ManagedPreviewDatabase } from './config.ts';
 
-export function database(connection: string | ManagedPreviewDatabase): Pool {
+export function database(connection: string | ManagedPreviewDatabase | ManagedPreviewDatabase<'expenseer_preview_owner'>): Pool {
   const credentials = typeof connection === 'string' ? { connectionString: connection } : {
     host: connection.host, port: connection.port, database: connection.database,
     user: connection.user, password: connection.password,
-    options: '-c search_path=pg_catalog,public',
+    options: connection.user === 'expenseer_preview_owner' ? '-c search_path=public' : '-c search_path=pg_catalog,public',
     sslnegotiation: 'postgres' as const,
     ssl: {
       ca: [...connection.ca], rejectUnauthorized: true, minVersion: 'TLSv1.2' as const,

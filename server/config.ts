@@ -57,7 +57,8 @@ export function loadRuntimeConfig(env = process.env) {
   }
   const preview = { host: '127.0.0.1', port, origin: url.origin, localTest: false, hostedIngressToken };
   if (mode === 'hosted-preview-managed') {
-    return { ...preview, managedDatabase: loadManagedDatabase(env), databaseUrl: undefined };
+    return { ...preview, managedDatabase: loadManagedDatabase(env, 'expenseer_preview_runtime',
+      'EXPENSEER_PREVIEW_PG_PASSWORD'), databaseUrl: undefined };
   }
   const databaseUrl = env.EXPENSEER_PREVIEW_DATABASE_URL;
   const db = parsePreviewUrl(databaseUrl, 'Set the dedicated loopback preview database URL.');
@@ -69,12 +70,24 @@ export function loadRuntimeConfig(env = process.env) {
   return { ...preview, databaseUrl, managedDatabase: undefined };
 }
 
-export type ManagedPreviewDatabase = Readonly<{
-  host: string; port: number; database: 'expenseer_preview'; user: 'expenseer_preview_runtime';
+type PreviewRole = 'expenseer_preview_runtime' | 'expenseer_preview_owner';
+export type ManagedPreviewDatabase<Role extends PreviewRole = 'expenseer_preview_runtime'> = Readonly<{
+  host: string; port: number; database: 'expenseer_preview'; user: Role;
   ca: readonly string[]; password: () => string;
 }>;
 
-function loadManagedDatabase(env: NodeJS.ProcessEnv): ManagedPreviewDatabase {
+export function loadManagedPreviewOwner(env: NodeJS.ProcessEnv) {
+  if (env.EXPENSEER_PROVISION_PREVIEW !== 'fictional-only' || env.EXPENSEER_MODE !== 'hosted-preview-managed'
+      || env.DATABASE_URL !== undefined || env.TEST_DATABASE_URL !== undefined
+      || env.EXPENSEER_PREVIEW_PG_PASSWORD !== undefined || env.EXPENSEER_LOCAL_TEST === '1') {
+    throw new Error('Explicit fictional preview provisioning is required.');
+  }
+  return loadManagedDatabase(env, 'expenseer_preview_owner', 'EXPENSEER_PREVIEW_OWNER_PASSWORD');
+}
+
+function loadManagedDatabase<Role extends PreviewRole>(
+  env: NodeJS.ProcessEnv, role: Role, passwordKey: string,
+): ManagedPreviewDatabase<Role> {
   if (env.EXPENSEER_PREVIEW_DATABASE_URL !== undefined || env.NODE_TLS_REJECT_UNAUTHORIZED === '0'
       || env.PGREPLICATION || env.PGBINARY) {
     throw new Error('Managed preview requires explicit TLS configuration without connection URL or driver overrides.');
@@ -92,11 +105,11 @@ function loadManagedDatabase(env: NodeJS.ProcessEnv): ManagedPreviewDatabase {
   }
   const database = env.EXPENSEER_PREVIEW_PG_DATABASE;
   const user = env.EXPENSEER_PREVIEW_PG_USER;
-  if (database !== 'expenseer_preview' || user !== 'expenseer_preview_runtime') {
+  if (database !== 'expenseer_preview' || user !== role) {
     throw new Error('Set the dedicated preview database and restricted runtime role.');
   }
   const password = () => {
-    const secret = env.EXPENSEER_PREVIEW_PG_PASSWORD;
+    const secret = env[passwordKey];
     // eslint-disable-next-line no-control-regex -- Reject control characters in the managed database password.
     if (!secret || secret.length > 4096 || /[\u0000-\u001f\u007f]/.test(secret)) {
       throw new Error('Supply the managed PostgreSQL password separately.');
@@ -104,7 +117,7 @@ function loadManagedDatabase(env: NodeJS.ProcessEnv): ManagedPreviewDatabase {
     return secret;
   };
   password();
-  return Object.freeze({ host, port, database, user, ca: managedCa(env.EXPENSEER_PREVIEW_PG_CA_PEM), password });
+  return Object.freeze({ host, port, database, user: role, ca: managedCa(env.EXPENSEER_PREVIEW_PG_CA_PEM), password });
 }
 
 function managedCa(raw: string | undefined): readonly string[] {
