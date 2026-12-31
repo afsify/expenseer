@@ -44,6 +44,7 @@ const app = createApp({
   enableRecurringReminders: config.localTest && process.env.EXPENSEER_M3_RECURRING_REMINDERS === '1',
   enableTransactionTemplates: config.localTest && process.env.EXPENSEER_M3_TRANSACTION_TEMPLATES === '1',
   enableExpenseForecast: config.localTest && process.env.EXPENSEER_M3_EXPENSE_FORECAST === '1',
+  enableSavedHistoryFilters: config.localTest && process.env.EXPENSEER_M3_SAVED_HISTORY_FILTERS === '1',
   staticDirectory: fileURLToPath(new URL('../dist/', import.meta.url)),
 });
 const server = app.listen(config.port, config.host, () => console.log('Expenseer M1 listening at ' + config.origin));

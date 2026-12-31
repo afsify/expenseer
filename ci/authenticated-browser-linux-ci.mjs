@@ -775,6 +775,111 @@ try {
   assert.equal(await evaluate(()=>window.cloneWrites.length),2);
   assert.deepEqual(await financialCloneSnapshot(monthOfClone,cloneAccountId),afterClone);
   pass('clone keeps source and labels, cancels without POST, posts once by same-key retry, and refuses archived, transfer and voided sources');
+  const savedFilterOwnerPresetId = await (async()=>{
+   current='M3 saved Activity filters persist, apply, rename and remove';
+   const savedFilterPanel='section[aria-label="Saved history filters"]';
+   const savedFilterOriginal='Fictional saved income preset';
+   const savedFilterRenamed='Fictional renamed income preset';
+   const savedFilterTemporary='Fictional removable preset';
+   const savedFilterQuery='Browser income';
+   const savedFilterDate='2026-06-04';
+   const savedFilterSnapshot=()=>evaluate(async()=>{
+    const savedFilterPaths=['/transactions?search=Browser%20income','/dashboard?month=2026-06',
+     '/exports/transactions','/exports/personal.csv'];
+    return Promise.all(savedFilterPaths.map(async savedFilterPath=>{
+     const savedFilterResponse=await fetch('/api/v1'+savedFilterPath);
+     const savedFilterBytes=await savedFilterResponse.arrayBuffer();
+     const savedFilterHash=await crypto.subtle.digest('SHA-256',savedFilterBytes);
+     return [savedFilterResponse.status,[...new Uint8Array(savedFilterHash)].map(value=>value.toString(16).padStart(2,'0')).join('')];
+    }));
+   });
+   const savedFilterBefore=await savedFilterSnapshot();
+   assert.deepEqual(savedFilterBefore.map(result=>result[0]),[200,200,200,200]);
+   await nav('/app/transactions','Activity');
+   await fill('input[name=search]',savedFilterQuery);
+   await fill('select[name=kind]','income');
+   await fill('input[name=from]',savedFilterDate);
+   await fill('input[name=to]',savedFilterDate);
+   if(await evaluate(()=>document.querySelector('input[name=includeVoided]').checked)) await click('input[name=includeVoided]');
+   await button('Apply filters','section.filters button');
+   await check(()=>[...document.querySelectorAll('.history-results .ledger-row')].some(node=>
+    node.getClientRects().length&&!node.closest('[hidden]')&&node.innerText.includes('Browser income')),'visible saved-filter baseline row');
+
+   const savedFilterSaveForm=savedFilterPanel+' > form';
+   function savedFilterNamed(panel,name){
+    const visible=node=>node.getClientRects().length>0&&!node.closest('[hidden]')&&getComputedStyle(node).visibility==='visible';
+    return [...document.querySelectorAll(panel+' article h3')].some(node=>visible(node)&&node.innerText.trim()===name);
+   }
+   async function savedFilterSave(name){
+    await fill(savedFilterSaveForm+' input[name=name]',name);
+    await button('Save current filters',savedFilterSaveForm+' button');
+    await check(savedFilterNamed,'visible saved filter '+name,savedFilterPanel,name);
+   }
+   async function savedFilterMarkRow(name){
+    const marked=await evaluate((panel,name)=>{
+     const rows=[...document.querySelectorAll(panel+' article')];
+     for(const row of rows) row.removeAttribute('data-saved-filter-ci');
+     const found=rows.find(row=>row.getClientRects().length&&!row.closest('[hidden]')
+      &&row.querySelector('h3')?.innerText.trim()===name);
+     if(!found) return false;
+     found.setAttribute('data-saved-filter-ci','selected');
+     return true;
+    },savedFilterPanel,name);
+    assert.equal(marked,true);
+    return savedFilterPanel+' article[data-saved-filter-ci=selected]';
+   }
+   await savedFilterSave(savedFilterOriginal);
+   await savedFilterSave(savedFilterTemporary);
+   const savedFilterPrimaryRow=await savedFilterMarkRow(savedFilterOriginal);
+   await fill(savedFilterPrimaryRow+' input[name=name]',savedFilterRenamed);
+   await button('Rename',savedFilterPrimaryRow+' form button');
+   await check(savedFilterNamed,'visible renamed filter',savedFilterPanel,savedFilterRenamed);
+   const savedFilterRemoveRow=await savedFilterMarkRow(savedFilterTemporary);
+   await click(savedFilterRemoveRow+' input[type=checkbox]');
+   await button('Remove',savedFilterRemoveRow+' form button');
+   await check((panel,name)=>!Array.from(document.querySelectorAll(panel+' article h3')).some(node=>node.innerText.trim()===name)
+    && Array.from(document.querySelectorAll(panel+' article h3')).length===1,
+    'confirmed filter removal',savedFilterPanel,savedFilterTemporary);
+
+   await evaluate(()=>{document.documentElement.dataset.savedFilterReload='before';});
+   await command('Page.reload');
+   await check(()=>location.pathname==='/app/transactions'&&document.documentElement.dataset.savedFilterReload!=='before',
+    'new Activity document after reload');
+   await heading('Activity');
+   await check(savedFilterNamed,'renamed filter survives reload',savedFilterPanel,savedFilterRenamed);
+   assert.equal(await evaluate((panel,name)=>[...document.querySelectorAll(panel+' article h3')]
+    .some(node=>node.innerText.trim()===name),savedFilterPanel,savedFilterTemporary),false);
+   const savedFilterApplyRow=await savedFilterMarkRow(savedFilterRenamed);
+   await button('Apply saved filter',savedFilterApplyRow+' button');
+   await check((date,query)=>{
+    const form=document.querySelector('section.filters form');
+    const rows=[...document.querySelectorAll('.history-results .ledger-row')].filter(node=>
+     node.getClientRects().length&&!node.closest('[hidden]')&&getComputedStyle(node).visibility==='visible');
+    return form?.querySelector('input[name=search]')?.value===query
+     && form.querySelector('select[name=kind]')?.value==='income'
+     && form.querySelector('input[name=from]')?.value===date
+     && form.querySelector('input[name=to]')?.value===date
+     && rows.length===1&&rows[0].innerText.includes(query);
+   },'preset restores controls and actual history result',savedFilterDate,savedFilterQuery);
+   assert.deepEqual(await savedFilterSnapshot(),savedFilterBefore);
+   const savedFilterList=await evaluate(async()=>{
+    const response=await fetch('/api/v1/saved-history-filters');
+    const body=await response.json();
+    return [response.status,body.items];
+   });
+   assert.equal(savedFilterList[0],200);
+   assert.equal(savedFilterList[1].length,1);
+   const savedFilterItem=savedFilterList[1][0];
+   assert.deepEqual(Object.keys(savedFilterItem).sort(),['id','name','version']);
+   assert.equal(savedFilterItem.name,savedFilterRenamed);
+   assert.deepEqual(await evaluate(async markers=>{
+    const contains=store=>Array.from({length:store.length},(_,i)=>store.key(i))
+     .some(key=>markers.some(marker=>[key,store.getItem(key)].some(value=>value?.includes(marker))));
+    return [contains(localStorage),contains(sessionStorage),(await indexedDB.databases()).length,(await caches.keys()).length];
+   },[savedFilterItem.id,savedFilterOriginal,savedFilterRenamed,savedFilterTemporary,savedFilterQuery]),[false,false,0,0]);
+   pass('saved Activity filters survive reload, rename, apply and remove without browser persistence or financial change');
+   return savedFilterItem.id;
+  })();
   await storage();
   await signOut();
 
@@ -883,6 +988,24 @@ try {
   },cloneFixture.source.id,cloneWrite.id),[404,404]);
   assert.deepEqual(await searchClonePostings(cloneFixture.source.notes),[200,[]]);
   pass('second owner cannot open source or cloned transaction');
+  {
+   current='M3 second owner saved history filter isolation';
+   const savedFilterSecondPanel='section[aria-label="Saved history filters"]';
+   await nav('/app/transactions','Activity');
+   await check(panel=>{
+    const section=document.querySelector(panel);
+    return Boolean(section&&[...section.querySelectorAll('p')].some(node=>node.getClientRects().length
+     &&!node.closest('[hidden]')&&getComputedStyle(node).visibility==='visible'&&node.innerText.trim()==='No saved filters yet.')
+     && !section.querySelector('article'));
+   },'second owner visibly has no saved history filters',savedFilterSecondPanel);
+   assert.deepEqual(await evaluate(async savedFilterId=>{
+    const list=await fetch('/api/v1/saved-history-filters');
+    const apply=await fetch('/api/v1/saved-history-filters/'+savedFilterId+'/apply');
+    const body=await list.json();
+    return [list.status,body.items,apply.status];
+   },savedFilterOwnerPresetId),[200,[],404]);
+   pass('second owner cannot list or apply the first owner’s saved filters');
+  }
   await signOut();
   pass('category report, signed reconciliation, and second-owner isolation');
  } else if(input.stage==='restart'){
@@ -920,6 +1043,16 @@ try {
   await button('Browser income','.history-results .ledger-row');
   await check(()=>document.querySelector('dialog[open] .detail-value')?.getClientRects().length,'visible income detail with clone disabled');
   assert.equal(await evaluate(()=>[...document.querySelectorAll('dialog[open] button')].some(node=>node.innerText==='Clone as draft')),false);
+  {
+   const savedFilterDefault=await evaluate(async()=>{
+    const identity=await (await fetch('/api/v1/auth/me')).json();
+    const response=await fetch('/api/v1/saved-history-filters');
+    return [Boolean(identity.features?.savedHistoryFilters),response.status,
+     document.querySelector('section[aria-label="Saved history filters"]')===null];
+   });
+   assert.deepEqual(savedFilterDefault,[false,404,true]);
+   pass('saved history filters are off in the default restart stage');
+  }
   await click('dialog [aria-label="Close dialog"]');
   await noDialog();
   await storage();

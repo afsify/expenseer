@@ -29,16 +29,18 @@ import { archiveReminder, completeReminder, createReminder, readReminders, remin
 import { archiveTemplate, createTemplate, readTemplateDraft, readTemplates, templateArchive,
   templateInput } from './m3/transaction-templates.ts';
 import { forecastQuery, readExpenseForecast } from './m3/upcoming-expense-forecast.ts';
+import { changeSavedFilter, createSavedFilter, readSavedFilterForApply, readSavedFilters,
+  savedFilterChange, savedFilterCreate } from './m3/saved-history-filters.ts';
 
 type Options = { pool: Pool; origin: string; localTest: boolean; staticDirectory?: string; hostedIngressToken?: string;
   enableCsvImport?: boolean; enableCategoryReports?: boolean; enableReconciliation?: boolean; enablePersonalCsv?: boolean;
-  enableLabels?: boolean; enableBudgets?: boolean; enableGoals?: boolean; enablePlannedPayments?: boolean; enableRecurringReminders?: boolean; enableTransactionTemplates?: boolean; enableExpenseForecast?: boolean };
+  enableLabels?: boolean; enableBudgets?: boolean; enableGoals?: boolean; enablePlannedPayments?: boolean; enableRecurringReminders?: boolean; enableTransactionTemplates?: boolean; enableExpenseForecast?: boolean; enableSavedHistoryFilters?: boolean };
 type State = { session?: Session; token?: string; scope?: Scope };
 type Res = Response<unknown, State>;
 const unsafe = (method: string) => !['GET', 'HEAD', 'OPTIONS'].includes(method);
 export function createApp({ pool, origin, localTest, staticDirectory, hostedIngressToken,
   enableCsvImport = false, enableCategoryReports = false, enableReconciliation = false, enablePersonalCsv = false,
-  enableLabels = false, enableBudgets = false, enableGoals = false, enablePlannedPayments = false, enableRecurringReminders = false, enableTransactionTemplates = false, enableExpenseForecast = false }: Options) {
+  enableLabels = false, enableBudgets = false, enableGoals = false, enablePlannedPayments = false, enableRecurringReminders = false, enableTransactionTemplates = false, enableExpenseForecast = false, enableSavedHistoryFilters = false }: Options) {
   const app = express();
   const api = express.Router();
   const auth = express.Router();
@@ -186,6 +188,7 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
       ...(!hosted && localTest && enableRecurringReminders && workspaceId && !isAdmin && plan === 'free' ? { recurringReminders: true } : {}),
       ...(!hosted && localTest && enableTransactionTemplates && workspaceId && !isAdmin && plan === 'free' ? { transactionTemplates: true } : {}),
       ...(forecastEnabled && workspaceId && !isAdmin && plan === 'free' ? { expenseForecast: true } : {}),
+      ...(!hosted && localTest && enableSavedHistoryFilters && workspaceId && !isAdmin && plan === 'free' ? { savedHistoryFilters: true } : {}),
     };
     res.json({ name, workspaceName, plan, showArchivedAccounts, csrfToken, isAdmin,
       currency: CURRENCY, locale: LOCALE, timeZone: TIME_ZONE,
@@ -446,6 +449,25 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
     privateApi.get('/expense-forecast', async (req, res: Res) => {
       const { days } = check(forecastQuery, req.query);
       res.json(await readExpenseForecast(pool, scope(res).workspaceId, days));
+    });
+  }
+  if (!hosted && localTest && enableSavedHistoryFilters) {
+    privateApi.get('/saved-history-filters', async (_req, res: Res) => {
+      res.json(await readSavedFilters(pool, scope(res)));
+    });
+    privateApi.get('/saved-history-filters/:id/apply', async (req, res: Res) => {
+      res.json(await readSavedFilterForApply(pool, scope(res), id(req)));
+    });
+    privateApi.post('/saved-history-filters', async (req, res: Res) => {
+      const input = check(savedFilterCreate, req.body);
+      res.status(201).json(await command(req, res, 'saved-filter.create', input,
+        client => createSavedFilter(client, scope(res), input)));
+    });
+    privateApi.patch('/saved-history-filters/:id', async (req, res: Res) => {
+      const filterId = id(req);
+      const input = check(savedFilterChange, req.body);
+      res.json(await command(req, res, 'saved-filter.change', { filterId, ...input },
+        client => changeSavedFilter(client, scope(res), filterId, input)));
     });
   }
   api.use(privateApi);

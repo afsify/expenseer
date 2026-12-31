@@ -87,8 +87,4 @@ export function localDateTime(at = new Date()) {
   return new Date(at.getTime() + 330 * 60_000).toISOString().slice(0, 16);
 }
 
-export function dayStart(date: string, nextDay = false) {
-  const day = new Date(date + 'T00:00:00Z');
-  if (nextDay) day.setUTCDate(day.getUTCDate() + 1);
-  return day.toISOString().slice(0, 10) + 'T00:00:00+05:30';
-}
+export { dayStart } from '../shared/history-filter-form.ts';

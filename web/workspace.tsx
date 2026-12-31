@@ -8,7 +8,7 @@ import { AccountForm, CategoryForm, PostingDetail, PostingForm } from './forms.t
 import type { SubmitPosting } from './forms.tsx';
 import { emptyPostingSnapshot } from './posting-attempts.ts';
 import type { PostingAttempts } from './posting-attempts.ts';
-import { accountLabels, Brand, dayStart, Empty, kindLabels, LedgerRows, Metrics, Modal, Money, Status } from './widgets.tsx';
+import { accountLabels, Brand, Empty, kindLabels, LedgerRows, Metrics, Modal, Money, Status } from './widgets.tsx';
 import { ImportReview } from './m2/ImportReview.tsx';
 import { importMenuItem, importSession } from './m2/import-navigation.ts';
 import { CategoryReport } from './m2/CategoryReport.tsx';
@@ -22,6 +22,9 @@ import { PlannedPayments } from './m3/PlannedPayments.tsx';
 import { RecurringReminders } from './m3/RecurringReminders.tsx';
 import { TransactionTemplates } from './m3/TransactionTemplates.tsx';
 import { ExpenseForecast } from './m3/ExpenseForecast.tsx';
+import { SavedHistoryFilters } from './m3/SavedHistoryFilters.tsx';
+import { historyFilterParams } from '../shared/history-filter-form.ts';
+import type { HistoryFilterForm } from '../shared/history-filter-form.ts';
 import type { TemplateDraft } from '../shared/transaction-templates.ts';
 import type { CloneDraft } from './transaction-clone.ts';
 import { reconciliationMenuItem } from './m2/reconciliation-controller.ts';
@@ -170,50 +173,71 @@ function CategoryPage({ identity, revision, select, changed }: { identity: Ident
   </>;
 }
 
-function LedgerPage({ revision, select }: { revision: number; select: Select }) {
+function LedgerPage({ revision, select, savedFilterCsrf }: { revision: number; select: Select; savedFilterCsrf?: string }) {
   const accounts = useRequest<{ items: Account[] }>('/accounts', revision);
   const categories = useRequest<{ items: Category[] }>('/categories', revision);
   const [query, setQuery] = useState('');
   const [filterFailure, setFilterFailure] = useState('');
+  const [applied, setApplied] = useState<HistoryFilterForm>({});
+  const [preset, setPreset] = useState<HistoryFilterForm>({});
+  const [formKey, setFormKey] = useState(0);
   function filter(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
-    const params = new URLSearchParams();
-    for (const key of ['accountId', 'categoryId', 'kind', 'search', 'includeVoided']) {
-      const value = String(data.get(key) ?? '').trim();
-      if (value) params.set(key, value);
-    }
-    const start = String(data.get('from') ?? '');
-    const end = String(data.get('to') ?? '');
-    if (start && end && start > end) {
+    const value = (key: string) => String(data.get(key) ?? '').trim() || undefined;
+    const from = value('from');
+    const to = value('to');
+    if (from && to && from > to) {
       setFilterFailure('The last date must be on or after the first date.');
       return;
     }
+    const filters: HistoryFilterForm = {
+      accountId: value('accountId'), categoryId: value('categoryId'),
+      kind: transactionKinds.find(kind => kind === data.get('kind')), search: value('search'),
+      includeVoided: data.get('includeVoided') === 'true', from, to,
+    };
     setFilterFailure('');
-    if (start) params.set('from', dayStart(start));
-    if (end) params.set('to', dayStart(end, true));
-    setQuery(params.toString());
+    setApplied(filters);
+    setQuery(historyFilterParams(filters).toString());
+  }
+  function applySaved(filters: HistoryFilterForm) {
+    if ((filters.accountId && !accounts.data?.items.some(item => item.id === filters.accountId && !item.archivedAt))
+      || (filters.categoryId && !categories.data?.items.some(item => item.id === filters.categoryId && !item.archivedAt))) return false;
+    setFilterFailure('');
+    setApplied(filters);
+    setPreset(filters);
+    setFormKey(value => value + 1);
+    setQuery(historyFilterParams(filters).toString());
+    return true;
+  }
+  function clearFilters() {
+    setQuery('');
+    setFilterFailure('');
+    setApplied({});
+    setPreset({});
+    setFormKey(value => value + 1);
   }
   return <>
     <div className="page-heading"><div><h1>Activity</h1><p>Search and review income, expenses and transfers.</p></div></div>
     <section className="panel filters">
-      <form onSubmit={filter} onReset={() => { setQuery(''); setFilterFailure(''); }}>
+      <form key={formKey} onSubmit={filter} onReset={clearFilters}>
         <div className="filter-grid">
-          <label>Search<input type="search" name="search" placeholder="Notes, accounts, categories" maxLength={120} /></label>
-          <label>Account<select name="accountId"><option value="">All accounts</option>{accounts.data?.items.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label>
-          <label>Category<select name="categoryId"><option value="">All categories</option>{categories.data?.items.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label>
-          <label>Type<select name="kind"><option value="">All types</option>{transactionKinds.map(kind => <option value={kind} key={kind}>{kindLabels[kind]}</option>)}</select></label>
-          <label>From (IST)<input type="date" name="from" min="2000-01-01" max="2099-12-31" /></label>
-          <label>Through (IST)<input type="date" name="to" min="2000-01-01" max="2099-12-31" /></label>
+          <label>Search<input type="search" name="search" defaultValue={preset.search} placeholder="Notes, accounts, categories" maxLength={120} /></label>
+          <label>Account<select name="accountId" defaultValue={preset.accountId}><option value="">All accounts</option>{accounts.data?.items.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label>
+          <label>Category<select name="categoryId" defaultValue={preset.categoryId}><option value="">All categories</option>{categories.data?.items.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label>
+          <label>Type<select name="kind" defaultValue={preset.kind}><option value="">All types</option>{transactionKinds.map(kind => <option value={kind} key={kind}>{kindLabels[kind]}</option>)}</select></label>
+          <label>From (IST)<input type="date" name="from" defaultValue={preset.from} min="2000-01-01" max="2099-12-31" /></label>
+          <label>Through (IST)<input type="date" name="to" defaultValue={preset.to} min="2000-01-01" max="2099-12-31" /></label>
         </div>
         {(accounts.error || categories.error) && <Status error={accounts.error ?? categories.error} retry={() => { accounts.retry(); categories.retry(); }} />}
         {filterFailure && <p className="error-message" role="alert">{filterFailure}</p>}
         <div className="filter-bottom">
-          <label className="check"><input type="checkbox" name="includeVoided" value="true" />Include voided</label>
+          <label className="check"><input type="checkbox" name="includeVoided" value="true" defaultChecked={preset.includeVoided} />Include voided</label>
           <div className="actions"><button type="reset" className="button secondary small">Clear</button><button className="button primary small">Apply filters</button></div>
         </div>
       </form>
     </section>
+    {savedFilterCsrf && <SavedHistoryFilters csrf={savedFilterCsrf} current={applied} onApply={applySaved} />}
     <HistoryResults key={query + ':' + revision} query={query} select={select} />
   </>;
 }
@@ -289,7 +313,7 @@ function Operations({ signOut }: { signOut: () => void }) {
   </main>;
 }
 
-type WorkspaceIdentity = Identity & { features?: { reconciliation?: boolean; personalCsv?: boolean; labels?: boolean; budgets?: boolean; goals?: boolean; plannedPayments?: boolean; recurringReminders?: boolean; transactionTemplates?: boolean; expenseForecast?: boolean } };
+type WorkspaceIdentity = Identity & { features?: { reconciliation?: boolean; personalCsv?: boolean; labels?: boolean; budgets?: boolean; goals?: boolean; plannedPayments?: boolean; recurringReminders?: boolean; transactionTemplates?: boolean; expenseForecast?: boolean; savedHistoryFilters?: boolean } };
 
 export function Workspace({ enableCsvImport = false, enableCategoryReports = false, enableReconciliation = false }: {
   enableCsvImport?: boolean; enableCategoryReports?: boolean; enableReconciliation?: boolean;
@@ -442,7 +466,8 @@ export function Workspace({ enableCsvImport = false, enableCategoryReports = fal
           csrf={reconciliationSession.csrf} revision={revision} />}
       {active === '/app' && <Overview identity={identity} revision={revision} select={select} navigate={navigate} />}
       {active === '/app/accounts' && <AccountPage identity={identity} revision={revision} select={select} />}
-      {active === '/app/transactions' && <LedgerPage revision={revision} select={select} />}
+      {active === '/app/transactions' && <LedgerPage key={identity.csrfToken} revision={revision} select={select}
+        savedFilterCsrf={identity.features?.savedHistoryFilters === true ? identity.csrfToken : undefined} />}
       {active === '/app/categories' && <CategoryPage identity={identity} revision={revision} select={select} changed={changed} />}
       {active === '/app/budgets' && identity.features?.budgets === true &&
         <Budgets key={identity.csrfToken} csrf={identity.csrfToken} revision={revision} />}
