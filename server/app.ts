@@ -310,6 +310,17 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
     res.json(await command(req, res, 'transaction.void', { transactionId, ...input },
       client => voidTransaction(client, scope(res).workspaceId, transactionId, input.version)));
   });
+  if (!hosted && localTest && enableReportingExclusions) {
+    privateApi.get('/transactions/:id/reporting-exclusion', async (req, res: Res) => {
+      res.json(await readReportingExclusion(pool, scope(res), id(req)));
+    });
+    privateApi.patch('/transactions/:id/reporting-exclusion', async (req, res: Res) => {
+      const transactionId = id(req);
+      const input = check(reportingExclusionInput, req.body);
+      res.json(await command(req, res, 'transaction.reporting-exclusion', { transactionId, ...input },
+        client => setReportingExclusion(client, scope(res), transactionId, input)));
+    });
+  }
   if (!hosted && enableCsvImport) {
     privateApi.post('/imports/csv/preview', async (req, res: Res) => {
       const result = await previewCsvImport(pool, scope(res), req.body);
@@ -497,17 +508,6 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
       const input = check(bulkExpenseInput, req.body);
       res.json(await command(req, res, 'expense.bulk-category', input,
         client => reassignExpenseCategory(client, scope(res).workspaceId, input)));
-    });
-  }
-  if (!hosted && localTest && enableReportingExclusions) {
-    privateApi.get('/transactions/:id/reporting-exclusion', async (req, res: Res) => {
-      res.json(await readReportingExclusion(pool, scope(res), id(req)));
-    });
-    privateApi.patch('/transactions/:id/reporting-exclusion', async (req, res: Res) => {
-      const transactionId = id(req);
-      const input = check(reportingExclusionInput, req.body);
-      res.json(await command(req, res, 'transaction.reporting-exclusion', { transactionId, ...input },
-        client => setReportingExclusion(client, scope(res), transactionId, input)));
     });
   }
   api.use(privateApi);
