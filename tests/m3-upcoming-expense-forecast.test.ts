@@ -73,7 +73,7 @@ test('forecast route is read-only, owner-scoped and gated by both prerequisites'
   const app = read('server/app.ts');
   assert.match(app, /const forecastEnabled = !hosted && localTest && enableExpenseForecast && enablePlannedPayments && enableRecurringReminders/);
   assert.match(app, /forecastEnabled && workspaceId && !isAdmin && plan === 'free'/);
-  const routes = app.split('if (forecastEnabled) {')[1]?.split('api.use(privateApi)')[0];
+  const routes = app.split('if (forecastEnabled) {')[1]?.split('\n  }\n')[0];
   assert.ok(routes);
   assert.match(routes, /privateApi.get\('\/expense-forecast'/);
   assert.match(routes, /check\(forecastQuery, req.query\)/);
