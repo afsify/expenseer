@@ -46,6 +46,7 @@ const app = createApp({
   enableExpenseForecast: config.localTest && process.env.EXPENSEER_M3_EXPENSE_FORECAST === '1',
   enableSavedHistoryFilters: config.localTest && process.env.EXPENSEER_M3_SAVED_HISTORY_FILTERS === '1',
   enableCategoryRules: config.localTest && process.env.EXPENSEER_M3_CATEGORY_RULES === '1',
+  enableBulkExpenseCategory: config.localTest && process.env.EXPENSEER_M3_BULK_EXPENSE_CATEGORY === '1',
   staticDirectory: fileURLToPath(new URL('../dist/', import.meta.url)),
 });
 const server = app.listen(config.port, config.host, () => console.log('Expenseer M1 listening at ' + config.origin));

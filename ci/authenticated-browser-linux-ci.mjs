@@ -927,6 +927,45 @@ try {
    pass('category rule requires explicit draft acceptance and cancel sends no posting');
    return savedRuleRow.id;
   })();
+  {
+   current='M3 bulk expense category review and explicit confirmation';
+   const bulkPanel='section[aria-label="Bulk expense category"]';
+   const bulkCategory=await evaluate(async()=>{
+    const me=await (await fetch('/api/v1/auth/me')).json();
+    const response=await fetch('/api/v1/categories',{method:'POST',headers:{'Content-Type':'application/json',
+     'X-CSRF-Token':me.csrfToken,'Idempotency-Key':crypto.randomUUID()},
+     body:JSON.stringify({name:'Fictional CI bulk destination',kind:'expense'})});
+    if(response.status!==201) throw new Error('Fictional bulk category fixture failed');
+    const upstream=window.fetch.bind(window);
+    window.bulkCategoryPosts=0;
+    window.fetch=(resource,options)=>{
+     if(resource==='/api/v1/bulk-expense-category'&&options?.method==='POST') window.bulkCategoryPosts++;
+     return upstream(resource,options);
+    };
+    return (await response.json()).id;
+   });
+   await nav('/app/transactions','Activity');
+   await fill('input[name=search]','Browser expense');
+   await button('Apply filters','section.filters button');
+   await check(s=>document.querySelectorAll(s+' input[type=checkbox]').length===2,'two visible batch candidates',bulkPanel);
+   async function bulkReview(){
+    await click(bulkPanel+' label:nth-of-type(1) input[type=checkbox]');
+    await click(bulkPanel+' label:nth-of-type(2) input[type=checkbox]');
+    await check((s,id)=>[...document.querySelectorAll(s+' select option')].some(option=>option.value===id),'bulk destination option ready',bulkPanel,bulkCategory);
+    await fill(bulkPanel+' select',bulkCategory);
+    await button('Review category change',bulkPanel+' button');
+   }
+   await bulkReview();
+   await button('Cancel selection',bulkPanel+' button');
+   assert.equal(await evaluate(()=>window.bulkCategoryPosts),0);
+   await bulkReview();
+   await button('Confirm category change',bulkPanel+' button');
+   await check(()=>[...document.querySelectorAll('.history-results .ledger-row')].filter(row=>
+    row.getClientRects().length&&row.innerText.includes('Fictional CI bulk destination')).length===2,
+    'both expense rows display the confirmed category');
+   assert.equal(await evaluate(()=>window.bulkCategoryPosts),1);
+   pass('bulk expense review cancels without POST and confirms exactly one atomic batch');
+  }
   await storage();
   await signOut();
 
@@ -1125,6 +1164,15 @@ try {
    });
    assert.deepEqual(savedRuleDisabled,[false,404,true]);
    pass('category rules are off in the default restart stage');
+  }
+  {
+   const bulkDisabled=await evaluate(async()=>{
+    const identity=await (await fetch('/api/v1/auth/me')).json();
+    const route=await fetch('/api/v1/bulk-expense-category');
+    return [Boolean(identity.features?.bulkExpenseCategory),route.status,document.querySelector('section[aria-label="Bulk expense category"]')===null];
+   });
+   assert.deepEqual(bulkDisabled,[false,404,true]);
+   pass('bulk category editing is off in the default restart stage');
   }
   await click('dialog [aria-label="Close dialog"]');
   await noDialog();

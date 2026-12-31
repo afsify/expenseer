@@ -156,7 +156,7 @@ test('actual launcher protects the hosted synthetic ledger through a TLS edge an
       '/recurring-reminders', '/transaction-templates', '/expense-forecast', '/saved-history-filters', '/category-rules']) {
       assert.equal((await send('/api/v1' + route, first.authenticated)).status, 404);
     }
-    for (const route of ['/imports/csv/preview', '/accounts/aaaaaaaa-0000-4000-8000-000000000001/reconcile']) {
+    for (const route of ['/imports/csv/preview', '/accounts/aaaaaaaa-0000-4000-8000-000000000001/reconcile', '/bulk-expense-category']) {
       assert.equal((await send('/api/v1' + route, mutationHeaders(), 'POST', {})).status, 404);
     }
     let accountId: string;

@@ -24,6 +24,7 @@ import { TransactionTemplates } from './m3/TransactionTemplates.tsx';
 import { ExpenseForecast } from './m3/ExpenseForecast.tsx';
 import { SavedHistoryFilters } from './m3/SavedHistoryFilters.tsx';
 import { CategoryRules } from './m3/CategoryRules.tsx';
+import { BulkExpenseCategory } from './m3/BulkExpenseCategory.tsx';
 import { historyFilterParams } from '../shared/history-filter-form.ts';
 import type { HistoryFilterForm } from '../shared/history-filter-form.ts';
 import type { TemplateDraft } from '../shared/transaction-templates.ts';
@@ -174,7 +175,7 @@ function CategoryPage({ identity, revision, select, changed }: { identity: Ident
   </>;
 }
 
-function LedgerPage({ revision, select, savedFilterCsrf }: { revision: number; select: Select; savedFilterCsrf?: string }) {
+function LedgerPage({ revision, select, savedFilterCsrf, bulkExpenseCsrf, refresh }: { revision: number; select: Select; savedFilterCsrf?: string; bulkExpenseCsrf?: string; refresh?: () => void }) {
   const accounts = useRequest<{ items: Account[] }>('/accounts', revision);
   const categories = useRequest<{ items: Category[] }>('/categories', revision);
   const [query, setQuery] = useState('');
@@ -239,11 +240,11 @@ function LedgerPage({ revision, select, savedFilterCsrf }: { revision: number; s
       </form>
     </section>
     {savedFilterCsrf && <SavedHistoryFilters csrf={savedFilterCsrf} current={applied} onApply={applySaved} />}
-    <HistoryResults key={query + ':' + revision} query={query} select={select} />
+    <HistoryResults key={query + ':' + revision} query={query} select={select} bulkExpenseCsrf={bulkExpenseCsrf} refresh={refresh} />
   </>;
 }
 
-function HistoryResults({ query, select }: { query: string; select: Select }) {
+function HistoryResults({ query, select, bulkExpenseCsrf, refresh }: { query: string; select: Select; bulkExpenseCsrf?: string; refresh?: () => void }) {
   const url = '/transactions?' + query;
   const result = useRequest<Page<Transaction>>(url);
   const [extra, setExtra] = useState<Page<Transaction> | null>(null);
@@ -272,6 +273,9 @@ function HistoryResults({ query, select }: { query: string; select: Select }) {
     {result.data ? items.length ? <LedgerRows items={items} onSelect={id => select({ kind: 'transaction', title: 'Transaction details', id })} />
       : <Empty title="No matching transactions">Change your filters or add a transaction.</Empty>
       : <Status error={result.error} retry={result.retry} />}
+    {bulkExpenseCsrf && refresh && result.data && !loading && <BulkExpenseCategory
+      key={JSON.stringify(items.slice(-25).map(({ id, version }) => [id, version]))}
+      items={items.slice(-25)} csrf={bulkExpenseCsrf} refresh={refresh} />}
     {failed && <p role="alert" className="error-message">{failed}</p>}
     {cursor && <button className="button secondary load-more" disabled={loading} onClick={() => void loadMore()}>{loading ? 'Loading…' : 'Load more'}</button>}
   </section>;
@@ -314,7 +318,7 @@ function Operations({ signOut }: { signOut: () => void }) {
   </main>;
 }
 
-type WorkspaceIdentity = Identity & { features?: { reconciliation?: boolean; personalCsv?: boolean; labels?: boolean; budgets?: boolean; goals?: boolean; plannedPayments?: boolean; recurringReminders?: boolean; transactionTemplates?: boolean; expenseForecast?: boolean; savedHistoryFilters?: boolean; categoryRules?: boolean } };
+type WorkspaceIdentity = Identity & { features?: { reconciliation?: boolean; personalCsv?: boolean; labels?: boolean; budgets?: boolean; goals?: boolean; plannedPayments?: boolean; recurringReminders?: boolean; transactionTemplates?: boolean; expenseForecast?: boolean; savedHistoryFilters?: boolean; categoryRules?: boolean; bulkExpenseCategory?: boolean } };
 
 export function Workspace({ enableCsvImport = false, enableCategoryReports = false, enableReconciliation = false }: {
   enableCsvImport?: boolean; enableCategoryReports?: boolean; enableReconciliation?: boolean;
@@ -468,7 +472,8 @@ export function Workspace({ enableCsvImport = false, enableCategoryReports = fal
       {active === '/app' && <Overview identity={identity} revision={revision} select={select} navigate={navigate} />}
       {active === '/app/accounts' && <AccountPage identity={identity} revision={revision} select={select} />}
       {active === '/app/transactions' && <LedgerPage key={identity.csrfToken} revision={revision} select={select}
-        savedFilterCsrf={identity.features?.savedHistoryFilters === true ? identity.csrfToken : undefined} />}
+        savedFilterCsrf={identity.features?.savedHistoryFilters === true ? identity.csrfToken : undefined}
+        bulkExpenseCsrf={identity.features?.bulkExpenseCategory === true ? identity.csrfToken : undefined} refresh={changed} />}
       {active === '/app/categories' && <CategoryPage identity={identity} revision={revision} select={select} changed={changed} />}
       {active === '/app/budgets' && identity.features?.budgets === true &&
         <Budgets key={identity.csrfToken} csrf={identity.csrfToken} revision={revision} />}
