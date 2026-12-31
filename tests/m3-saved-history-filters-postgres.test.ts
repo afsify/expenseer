@@ -112,8 +112,8 @@ test('disposable PostgreSQL and authenticated HTTP qualify saved history filters
     const first = await owner();
     const second = await owner();
     const invalidDraft = { name: 'Fictional rejected filter', filters: { search: 'Fictional ledger fixture' } };
-    const post = (body: unknown, auth = first, key: string = randomUUID()): Options => ({ method: 'POST', auth, body, key });
-    const edit = (body: unknown, auth = first, key: string = randomUUID()): Options => ({ method: 'PATCH', auth, body, key });
+    const post = (body: unknown, auth: Auth = first, key: string = randomUUID()): Options => ({ method: 'POST', auth, body, key });
+    const edit = (body: unknown, auth: Auth = first, key: string = randomUUID()): Options => ({ method: 'PATCH', auth, body, key });
     const list = async (auth: Auth) => (await checked<{ items: SavedHistoryFilter[] }>('/saved-history-filters', 200, { auth })).data.items;
 
     await deny('/saved-history-filters', 401, 'sign_in_required');
