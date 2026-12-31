@@ -5,7 +5,7 @@ permissions:
   contents: read
 jobs:
   synthetic:
-    if: github.ref_type == 'branch' && github.ref_name == 'm2-reporting-exclusion-qualification'
+    if: github.ref_type == 'branch' && github.ref_name == 'm3-expense-category-splits-qualification'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -69,6 +69,7 @@ jobs:
           node --experimental-test-isolation=none --test tests/preview-gateway.test.ts
           node --experimental-test-isolation=none --test tests/preview-provisioning.test.ts
           node --experimental-test-isolation=none --test tests/m2-reporting-exclusions.test.ts
+          node --experimental-test-isolation=none --test tests/m3-expense-category-splits.test.ts tests/m3-expense-category-split-reporting.test.ts
           npm run typecheck
           npm run lint
           npm run build
@@ -265,6 +266,12 @@ jobs:
           fi
           for count in 'tests 1' 'pass 1' 'fail 0' 'cancelled 0' 'skipped 0'; do grep -Fxq "# $count" "$work/m2-reporting-exclusions.log"; done
           printf '%s\n' 'PASS M2 reporting inclusion toggle, owner scope and financial isolation'
+          if ! TEST_DATABASE_URL="postgres://expenseer_test:$test_db@127.0.0.1:55432/expenseer_test" EXPENSEER_CI_M2_DISPOSABLE=1 EXPENSEER_CI_SPLIT_STORAGE=1 node --experimental-test-isolation=none --test tests/m3-expense-category-splits-pg-qualification.test.ts >"$work/m3-expense-category-splits.log" 2>&1; then
+            grep -E '^# (tests|pass|fail|cancelled|skipped) [0-9]+$' "$work/m3-expense-category-splits.log" || true
+            exit 1
+          fi
+          for count in 'tests 1' 'pass 1' 'fail 0' 'cancelled 0' 'skipped 0'; do grep -Fxq "# $count" "$work/m3-expense-category-splits.log"; done
+
           unset test_db
           dev_url="postgres://expenseer_dev:$dev@127.0.0.1:55432/expenseer_dev"
           unset dev

@@ -2,7 +2,7 @@ import type { Direction, Transaction } from '../../shared/contracts.ts';
 import { MAX_PAISE, validLedgerDate } from '../../shared/money.ts';
 
 type ReportRow = Readonly<Pick<Transaction, 'id' | 'kind' | 'categoryId' | 'categoryName' |
-  'amountPaise' | 'occurredAt' | 'voidedAt'>>;
+  'amountPaise' | 'occurredAt' | 'voidedAt'> & { allocations?: unknown }>;
 type Group = { categoryId: string; categoryName: string; kind: Direction; amountPaise: string; count: number };
 type Accumulator = Omit<Group, 'amountPaise'> & { total: bigint; labelAt: number; labelRow: string };
 type Report =
@@ -61,18 +61,47 @@ export function categoryReport(rows: readonly ReportRow[], from: string, to: str
     if (row.voidedAt !== null || at < start || at >= end) continue;
     if (row.kind === 'income') income += total;
     else expenses += total;
-    const group = groups.get(categoryId);
-    if (!group) {
-      groups.set(categoryId, { categoryId, categoryName: row.categoryName, kind: row.kind,
-        count: 1, total, labelAt: at, labelRow: rowId });
-      continue;
+    const lines: { categoryId: string; categoryName: string; amount: bigint }[] = [];
+    if (row.allocations === undefined || row.allocations === null) {
+      lines.push({ categoryId, categoryName: row.categoryName, amount: total });
+    } else {
+      if (row.kind !== 'expense' || !Array.isArray(row.allocations) || row.allocations.length < 2 || row.allocations.length > 8) {
+        return { ok: false, code: 'invalid_row', index };
+      }
+      const ids = new Set<string>();
+      let allocated = 0n;
+      for (const part of row.allocations as unknown[]) {
+        if (!part || typeof part !== 'object' || !('categoryId' in part) || !uuid(part.categoryId)
+          || !('categoryName' in part) || !name(part.categoryName) || !('amountPaise' in part)
+          || typeof part.amountPaise !== 'string' || !/^[1-9][0-9]{0,15}(?![\s\S])/.test(part.amountPaise)) {
+          return { ok: false, code: 'invalid_row', index };
+        }
+        const id = part.categoryId.toLowerCase();
+        if (ids.has(id)) return { ok: false, code: 'invalid_row', index };
+        ids.add(id);
+        const amount = BigInt(part.amountPaise);
+        allocated += amount;
+        lines.push({ categoryId: id, categoryName: part.categoryName, amount });
+      }
+      if (allocated !== total) return { ok: false, code: 'invalid_row', index };
     }
-    group.total += total;
-    group.count++;
-    if (at > group.labelAt || (at === group.labelAt && rowId > group.labelRow)) {
-      group.categoryName = row.categoryName;
-      group.labelAt = at;
-      group.labelRow = rowId;
+    for (const line of lines) {
+      const existingDirection = directions.get(line.categoryId);
+      if (existingDirection && existingDirection !== row.kind) return { ok: false, code: 'category_direction', index };
+      directions.set(line.categoryId, row.kind);
+      const group = groups.get(line.categoryId);
+      if (!group) {
+        groups.set(line.categoryId, { categoryId: line.categoryId, categoryName: line.categoryName, kind: row.kind,
+          count: 1, total: line.amount, labelAt: at, labelRow: rowId });
+        continue;
+      }
+      group.total += line.amount;
+      group.count++;
+      if (at > group.labelAt || (at === group.labelAt && rowId > group.labelRow)) {
+        group.categoryName = line.categoryName;
+        group.labelAt = at;
+        group.labelRow = rowId;
+      }
     }
   }
 

@@ -33,11 +33,19 @@ function ledgerTimestamp(value: Date | string): string {
   return value instanceof Date && Number.isFinite(value.getTime()) ? value.toISOString() : '';
 }
 
-export async function readCategoryReport(pool: Pool, scope: Readonly<Scope>, query: unknown, includeExclusionStatus = false) {
+export async function readCategoryReport(pool: Pool, scope: Readonly<Scope>, query: unknown, includeExclusionStatus = false, includeSplits = false) {
   const { from, to } = check(range, query);
-  const sql = includeExclusionStatus ? reportRows.replace('t.voided_at AS "voidedAt"',
+  let sql = includeExclusionStatus ? reportRows.replace('t.voided_at AS "voidedAt"',
     't.voided_at AS "voidedAt", COALESCE((SELECT e.excluded FROM reporting_exclusion_events e'
     + ' WHERE e.workspace_id = t.workspace_id AND e.transaction_id = t.id ORDER BY e.transaction_version DESC LIMIT 1), false) AS excluded') : reportRows;
+  if (includeSplits) {
+    sql = sql.replace('t.voided_at AS "voidedAt"', 't.voided_at AS "voidedAt", CASE WHEN EXISTS ('
+      + 'SELECT 1 FROM expense_category_splits s WHERE s.workspace_id = t.workspace_id AND s.transaction_id = t.id'
+      + ') THEN COALESCE((SELECT jsonb_agg(jsonb_build_object(\'categoryId\', a.category_id, \'categoryName\', ac.name,'
+      + ' \'amountPaise\', a.amount_paise::text) ORDER BY a.category_id) FROM expense_category_allocations a'
+      + ' LEFT JOIN categories ac ON ac.workspace_id = a.workspace_id AND ac.id = a.category_id AND ac.kind = a.kind'
+      + ' WHERE a.workspace_id = t.workspace_id AND a.transaction_id = t.id), \'[]\'::jsonb) END AS allocations');
+  }
   const { rows } = await pool.query<DbRow>(sql, [scope.workspaceId, from, to, maxRows + 1]);
   if (rows.length > maxRows) {
     throw new HttpError(422, 'report_range_too_large', 'Choose a shorter range to include all matching transactions.');

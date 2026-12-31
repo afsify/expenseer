@@ -274,7 +274,7 @@ initial=$(fixture_ids)
 test "$(admin_provision -d expenseer_preview -c 'SELECT count(DISTINCT workspace_id) FROM memberships')" = 2
 provision "$EXPENSEER_CI_PASSWORD_ONE"
 test "$(fixture_ids)" = "$initial"
-test "$(admin_provision -d expenseer_preview -c 'SELECT count(*) FROM expenseer_migrations')" = 11
+test "$(admin_provision -d expenseer_preview -c 'SELECT count(*) FROM expenseer_migrations')" = 12
 
 stage=managed-provision-recovery
 # Simulate an interrupted verification on the runner's second fictional user.
@@ -317,6 +317,7 @@ admin_provision -d expenseer_preview -c 'DROP TABLE public.unexpected_fixture'
 test "$(fixture_ids)" = "$initial"
 
 stage=managed-provision-real-m1-upgrade
+create_preview_prefix() {
 admin_provision -d postgres -c 'DROP DATABASE expenseer_preview'
 admin_provision -d postgres -c 'CREATE DATABASE expenseer_preview OWNER expenseer_preview_owner'
 admin_provision -d postgres -c 'REVOKE ALL ON DATABASE expenseer_preview FROM PUBLIC'
@@ -326,18 +327,19 @@ admin_provision -d expenseer_preview -c 'REVOKE CREATE ON SCHEMA public FROM PUB
   export EXPENSEER_PROVISION_PREVIEW=fictional-only EXPENSEER_PREVIEW_PG_USER=expenseer_preview_owner
   export EXPENSEER_PREVIEW_OWNER_PASSWORD="$owner_password"
   export EXPENSEER_PREVIEW_REVIEWER_ONE_PASSWORD="$EXPENSEER_CI_PASSWORD_ONE" EXPENSEER_PREVIEW_REVIEWER_TWO_PASSWORD="$EXPENSEER_CI_PASSWORD_TWO"
-  node --input-type=module >"$work/m1-upgrade-fixture.log" 2>&1 <<'JS'
+  EXPENSEER_CI_PREVIEW_PREFIX="$1" node --input-type=module >"$work/m1-upgrade-fixture.log" 2>&1 <<'JS'
 import { readFile } from 'node:fs/promises';
 import { loadManagedPreviewOwner } from './server/config.ts';
 import { database, inTransaction } from './server/db.ts';
 import { register, consumeToken } from './server/auth.ts';
 import { fictionalReviewers } from './server/provision-managed-preview.ts';
 import { sha256 } from './server/security.ts';
+import { migrationNames } from './server/migration-readiness.ts';
 const pool = database(loadManagedPreviewOwner(process.env));
 try {
   await inTransaction(pool, async client => {
     await client.query('CREATE TABLE expenseer_migrations (name text PRIMARY KEY, checksum char(64) NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())');
-    for (const name of ['001_foundation.sql', '002_ledger.sql']) {
+    for (const name of (await migrationNames()).slice(0, Number(process.env.EXPENSEER_CI_PREVIEW_PREFIX))) {
       const sql = (await readFile('migrations/' + name, 'utf8')).replaceAll('\r\n', '\n');
       await client.query(sql);
       await client.query('INSERT INTO expenseer_migrations (name, checksum) VALUES ($1, $2)', [name, sha256(sql)]);
@@ -353,6 +355,8 @@ try {
 }
 JS
 )
+}
+create_preview_prefix 2
 upgrade_ids=$(fixture_ids)
 [[ "$upgrade_ids" =~ ^[a-f0-9-]{36}:[a-f0-9-]{36},[a-f0-9-]{36}:[a-f0-9-]{36}$ ]]
 test "$(admin_provision -d expenseer_preview -c 'SELECT count(*) FROM expenseer_migrations')" = 2
@@ -364,9 +368,52 @@ test "$(admin_provision -d expenseer_preview -c "SELECT to_regclass('public.labe
 admin_provision -d expenseer_preview -c "UPDATE expenseer_migrations SET checksum = '$checksum' WHERE name = '002_ledger.sql'"
 provision "$EXPENSEER_CI_PASSWORD_ONE"
 test "$(fixture_ids)" = "$upgrade_ids"
-test "$(admin_provision -d expenseer_preview -c 'SELECT count(*) FROM expenseer_migrations')" = 11
+test "$(admin_provision -d expenseer_preview -c 'SELECT count(*) FROM expenseer_migrations')" = 12
 provision "$EXPENSEER_CI_PASSWORD_ONE"
 test "$(fixture_ids)" = "$upgrade_ids"
+
+stage=managed-split-011-upgrade
+create_preview_prefix 11
+split_upgrade_ids=$(fixture_ids)
+[[ "$split_upgrade_ids" =~ ^[a-f0-9-]{36}:[a-f0-9-]{36},[a-f0-9-]{36}:[a-f0-9-]{36}$ ]]
+test "$(admin_provision -d expenseer_preview -c 'SELECT count(*) FROM expenseer_migrations')" = 11
+test "$(admin_provision -d expenseer_preview -c "SELECT to_regclass('public.expense_category_splits') IS NULL")" = t
+provision "$EXPENSEER_CI_PASSWORD_ONE"
+test "$(admin_provision -d expenseer_preview -c 'SELECT count(*) FROM expenseer_migrations')" = 12
+provision "$EXPENSEER_CI_PASSWORD_ONE"
+test "$(fixture_ids)" = "$split_upgrade_ids"
+
+stage=managed-split-privilege-negatives
+admin_provision -d expenseer_preview -c 'GRANT SELECT (workspace_id) ON expense_category_splits TO expenseer_preview_runtime WITH GRANT OPTION'
+expect_provision_hold "$EXPENSEER_CI_PASSWORD_ONE"
+admin_provision -d expenseer_preview -c 'REVOKE SELECT (workspace_id) ON expense_category_splits FROM expenseer_preview_runtime'
+admin_provision -d expenseer_preview -c 'GRANT EXECUTE ON FUNCTION public.guard_expense_category_allocation() TO PUBLIC'
+expect_provision_hold "$EXPENSEER_CI_PASSWORD_ONE"
+admin_provision -d expenseer_preview -c 'REVOKE EXECUTE ON FUNCTION public.guard_expense_category_allocation() FROM PUBLIC'
+admin_provision -d expenseer_preview -c 'ALTER TABLE public.expense_category_allocations DISABLE TRIGGER expense_category_allocation_guard'
+expect_provision_hold "$EXPENSEER_CI_PASSWORD_ONE"
+admin_provision -d expenseer_preview -c 'ALTER TABLE public.expense_category_allocations ENABLE TRIGGER expense_category_allocation_guard'
+admin_provision -d expenseer_preview -c 'ALTER TABLE public.expense_category_split_events RENAME TO unexpected_split_events'
+expect_provision_hold "$EXPENSEER_CI_PASSWORD_ONE"
+admin_provision -d expenseer_preview -c 'ALTER TABLE public.unexpected_split_events RENAME TO expense_category_split_events'
+# Bootstrap-only corruption fixture in the disposable cluster. Keep application constraints intact.
+admin_provision -d expenseer_preview -c "BEGIN; SET LOCAL session_replication_role = replica;
+  INSERT INTO public.expense_category_split_events (workspace_id, transaction_id, transaction_version, actor_id, allocations)
+  VALUES ('aaaaaaaa-0000-4000-8000-000000000001', 'aaaaaaaa-0000-4000-8000-000000000002', 2,
+          'aaaaaaaa-0000-4000-8000-000000000003', '[]'); COMMIT;"
+expect_provision_hold "$EXPENSEER_CI_PASSWORD_ONE"
+admin_provision -d expenseer_preview -c "DELETE FROM public.expense_category_split_events
+  WHERE workspace_id = 'aaaaaaaa-0000-4000-8000-000000000001' AND transaction_id = 'aaaaaaaa-0000-4000-8000-000000000002';"
+admin_provision -d expenseer_preview -c 'ALTER DEFAULT PRIVILEGES FOR ROLE expenseer_preview_owner GRANT EXECUTE ON FUNCTIONS TO expenseer_preview_runtime'
+expect_provision_hold "$EXPENSEER_CI_PASSWORD_ONE"
+admin_provision -d expenseer_preview -c 'ALTER DEFAULT PRIVILEGES FOR ROLE expenseer_preview_owner REVOKE EXECUTE ON FUNCTIONS FROM expenseer_preview_runtime'
+split_checksum=$(admin_provision -d expenseer_preview -c "SELECT checksum FROM expenseer_migrations WHERE name = '012_expense_category_splits.sql'")
+[[ "$split_checksum" =~ ^[a-f0-9]{64}$ ]]
+admin_provision -d expenseer_preview -c "UPDATE expenseer_migrations SET checksum = repeat('0',64) WHERE name = '012_expense_category_splits.sql'"
+expect_provision_hold "$EXPENSEER_CI_PASSWORD_ONE"
+admin_provision -d expenseer_preview -c "UPDATE expenseer_migrations SET checksum = '$split_checksum' WHERE name = '012_expense_category_splits.sql'"
+provision "$EXPENSEER_CI_PASSWORD_ONE"
+test "$(fixture_ids)" = "$split_upgrade_ids"
 
 stage=managed-runtime-privilege-negatives
 runtime_sql() {
@@ -376,8 +423,11 @@ for sql in 'CREATE TABLE public.must_fail (id integer)' 'SELECT token_hash FROM 
   if runtime_sql -c "$sql" >"$work/runtime-denial.log" 2>&1; then exit 1; fi
   grep -Fq '42501' "$work/runtime-denial.log"
 done
-test "$(runtime_sql -c 'SELECT count(*) FROM expenseer_migrations')" = 11
-for table in labels transaction_labels monthly_budgets savings_goals planned_payments recurring_reminders transaction_templates saved_history_filters category_rules reporting_exclusion_events; do
+test "$(runtime_sql -c 'SELECT count(*) FROM expenseer_migrations')" = 12
+for routine in guard_expense_category_allocation check_expense_category_split_total deny_expense_split_truncate; do
+  test "$(runtime_sql -c "SELECT has_function_privilege('public.$routine()', 'EXECUTE')")" = f
+done
+for table in labels transaction_labels monthly_budgets savings_goals planned_payments recurring_reminders transaction_templates saved_history_filters category_rules reporting_exclusion_events expense_category_splits expense_category_allocations expense_category_split_events; do
   if runtime_sql -c "SELECT * FROM public.$table LIMIT 0" >"$work/runtime-denial.log" 2>&1; then exit 1; fi
   grep -Fq '42501' "$work/runtime-denial.log"
 done

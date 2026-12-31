@@ -16,9 +16,107 @@ const relations = ['accounts', 'categories', 'expenseer_migrations', 'idempotenc
   'workspaces'];
 const dormant = ['labels', 'transaction_labels', 'monthly_budgets', 'savings_goals', 'planned_payments',
   'recurring_reminders', 'transaction_templates', 'saved_history_filters', 'category_rules'];
+const splitMigration = '012_expense_category_splits.sql';
+const splitTables = ['expense_category_splits', 'expense_category_allocations', 'expense_category_split_events'];
+const splitKey = 'transactions_expense_split_source_key';
+const splitFunctions = ['guard_expense_category_allocation', 'check_expense_category_split_total', 'deny_expense_split_truncate'];
+const splitTriggers = [
+  ['expense_category_allocation_guard', splitTables[1], splitFunctions[0], 31, false],
+  ['expense_category_split_total_header', splitTables[0], splitFunctions[1], 21, true],
+  ['expense_category_split_total_allocations', splitTables[1], splitFunctions[1], 29, true],
+  ['expense_category_allocation_no_truncate', splitTables[1], splitFunctions[2], 34, false],
+  ['expense_category_split_no_truncate', splitTables[0], splitFunctions[2], 34, false],
+  ['expense_category_split_events_no_truncate', splitTables[2], splitFunctions[2], 34, false],
+];
+
+async function checkSplitCatalog(client: PoolClient, installed: boolean) {
+  const reject = () => new Error('Unexpected expense split objects in the preview schema.');
+  const { rows: functions } = await client.query<{ name: string; body: string; safe: boolean }>(`
+    SELECT p.proname AS name, p.prosrc AS body,
+      p.proowner = current_user::regrole AND p.prokind = 'f' AND p.pronargs = 0
+      AND p.prorettype = 'trigger'::regtype AND l.lanname = 'plpgsql'
+      AND NOT p.prosecdef AND NOT p.proleakproof AND p.provolatile = 'v'
+      AND p.proconfig = ARRAY['search_path=pg_catalog']
+      AND NOT has_function_privilege('expenseer_preview_runtime', p.oid, 'EXECUTE')
+      AND NOT EXISTS (SELECT 1 FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) acl
+        WHERE acl.grantee <> p.proowner) AS safe
+    FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang WHERE p.pronamespace = 'public'::regnamespace`);
+  const { rows: triggers } = await client.query<{ name: string; relation: string; routine: string; flags: number; deferred: boolean; safe: boolean }>(`
+    SELECT t.tgname AS name, c.relname AS relation, p.proname AS routine, t.tgtype AS flags,
+      t.tgdeferrable AS deferred,
+      t.tgenabled = 'O' AND t.tginitdeferred = t.tgdeferrable AND (t.tgconstraint <> 0) = t.tgdeferrable
+      AND p.pronamespace = 'public'::regnamespace AND t.tgnargs = 0 AND t.tgqual IS NULL
+      AND t.tgattr = ''::int2vector AND t.tgoldtable IS NULL AND t.tgnewtable IS NULL AS safe
+    FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_proc p ON p.oid = t.tgfoid
+    WHERE c.relnamespace = 'public'::regnamespace AND NOT t.tgisinternal`);
+  if (!installed) {
+    if (functions.length || triggers.length) throw reject();
+    return;
+  }
+  const migration = (await readFile(new URL(splitMigration, migrationRoot), 'utf8')).replaceAll('\r\n', '\n');
+  if (functions.length !== splitFunctions.length || splitFunctions.some(name => {
+    const declaration = 'CREATE FUNCTION public.' + name + '() RETURNS trigger\nLANGUAGE plpgsql SET search_path = pg_catalog AS $$';
+    const parts = migration.split(declaration);
+    return parts.length !== 2 || !functions.some(row => row.name === name && row.safe && row.body === parts[1].split('$$;')[0]);
+  })) throw reject();
+  if (triggers.length !== splitTriggers.length || splitTriggers.some(([name, relation, routine, flags, deferred]) =>
+    !triggers.some(row => row.name === name && row.relation === relation && row.routine === routine
+      && row.flags === flags && row.deferred === deferred && row.safe))) throw reject();
+
+  const { rows: columns } = await client.query<{ relation: string; signature: string; safe: boolean }>(`
+    SELECT c.relname AS relation,
+      string_agg(a.attname || ':' || format_type(a.atttypid, a.atttypmod) || ':' ||
+        coalesce(pg_get_expr(d.adbin, d.adrelid), ''), ',' ORDER BY a.attnum) AS signature,
+      bool_and(NOT a.attisdropped AND a.attnotnull AND a.attgenerated = '' AND a.attidentity = '') AS safe
+    FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0
+    LEFT JOIN pg_attrdef d ON d.adrelid = c.oid AND d.adnum = a.attnum
+    WHERE c.relnamespace = 'public'::regnamespace AND c.relname = ANY($1::text[])
+    GROUP BY c.relname`, [splitTables]);
+  const signatures = [
+    "workspace_id:uuid:,transaction_id:uuid:,kind:text:'expense'::text,amount_paise:bigint:,original_category_id:uuid:",
+    "workspace_id:uuid:,transaction_id:uuid:,category_id:uuid:,kind:text:'expense'::text,amount_paise:bigint:",
+    'workspace_id:uuid:,transaction_id:uuid:,transaction_version:integer:,actor_id:uuid:,allocations:jsonb:,changed_at:timestamp with time zone:now()',
+  ];
+  if (columns.length !== splitTables.length || splitTables.some((relation, i) =>
+    !columns.some(row => row.relation === relation && row.signature === signatures[i] && row.safe))) throw reject();
+
+  const { rows: constraints } = await client.query<{ relation: string; definition: string; safe: boolean }>(`
+    SELECT c.relname AS relation, pg_get_constraintdef(k.oid) AS definition,
+      k.convalidated AND NOT k.condeferrable AND NOT k.condeferred
+      AND (k.contype NOT IN ('p','u') OR EXISTS (
+        SELECT 1 FROM pg_index i JOIN pg_class idx ON idx.oid = i.indexrelid
+        WHERE i.indexrelid = k.conindid AND i.indrelid = k.conrelid
+          AND idx.relname = CASE WHEN c.relname = 'transactions' THEN $2 ELSE c.relname || '_pkey' END
+          AND i.indisvalid AND i.indisready AND i.indisunique AND i.indpred IS NULL AND i.indexprs IS NULL)
+      ) AS safe
+    FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid
+    WHERE c.relnamespace = 'public'::regnamespace AND k.contype <> 't'
+      AND (c.relname = ANY($1::text[]) OR (c.relname = 'transactions' AND k.conname = $2))`, [splitTables, splitKey]);
+  const kindCheck = "CHECK ((kind = 'expense'::text))";
+  const amountCheck = "CHECK (((amount_paise >= 1) AND (amount_paise <= '9000000000000000'::bigint)))";
+  const expected = [
+    ['transactions', 'UNIQUE (workspace_id, id, kind, amount_paise, category_id)'],
+    [splitTables[0], kindCheck], [splitTables[0], amountCheck],
+    [splitTables[0], 'PRIMARY KEY (workspace_id, transaction_id)'],
+    [splitTables[0], 'FOREIGN KEY (workspace_id, transaction_id, kind, amount_paise, original_category_id) REFERENCES transactions(workspace_id, id, kind, amount_paise, category_id)'],
+    [splitTables[1], kindCheck], [splitTables[1], amountCheck],
+    [splitTables[1], 'PRIMARY KEY (workspace_id, transaction_id, category_id)'],
+    [splitTables[1], 'FOREIGN KEY (workspace_id, transaction_id) REFERENCES expense_category_splits(workspace_id, transaction_id)'],
+    [splitTables[1], 'FOREIGN KEY (workspace_id, category_id, kind) REFERENCES categories(workspace_id, id, kind)'],
+    [splitTables[2], 'CHECK ((transaction_version > 1))'],
+    [splitTables[2], "CHECK ((jsonb_typeof(allocations) = 'array'::text))"],
+    [splitTables[2], 'PRIMARY KEY (workspace_id, transaction_id, transaction_version)'],
+    [splitTables[2], 'FOREIGN KEY (workspace_id, actor_id) REFERENCES memberships(workspace_id, user_id)'],
+    [splitTables[2], 'FOREIGN KEY (workspace_id, transaction_id) REFERENCES transactions(workspace_id, id)'],
+  ];
+  const normalize = (definition: string) => definition.replaceAll('REFERENCES public.', 'REFERENCES ');
+  if (constraints.length !== expected.length || expected.some(([relation, definition]) =>
+    !constraints.some(row => row.relation === relation && row.safe && normalize(row.definition) === definition))) throw reject();
+}
+
 const names = ['001_foundation.sql', '002_ledger.sql', '003_transaction_labels.sql', '004_monthly_budgets.sql',
   '005_savings_goals.sql', '006_planned_payments.sql', '007_recurring_reminders.sql', '008_transaction_templates.sql',
-  '009_saved_history_filters.sql', '010_category_rules.sql', '011_reporting_exclusions.sql'];
+  '009_saved_history_filters.sql', '010_category_rules.sql', '011_reporting_exclusions.sql', splitMigration];
 const m1Indexes = [...relations.filter(name => name !== 'ledger_entries').map(name => name + '_pkey'),
   'users_email_key', 'memberships_user_id_key', 'sessions_user', 'local_auth_tokens_user_id_purpose_key',
   'accounts_workspace_id_id_currency_key', 'accounts_name', 'categories_workspace_id_id_kind_key',
@@ -50,12 +148,12 @@ async function checkRuntimePrivileges(client: PoolClient, complete = false) {
   const { rows: [defaults] } = await client.query<{ unsafe: boolean }>(`SELECT EXISTS (
     SELECT 1 FROM pg_default_acl d CROSS JOIN LATERAL aclexplode(d.defaclacl) acl
     WHERE d.defaclnamespace IN (0, 'public'::regnamespace::oid)
-      AND acl.grantee IN (0, 'expenseer_preview_runtime'::regrole::oid))
+      AND (acl.grantee IN (0, 'expenseer_preview_runtime'::regrole::oid) OR (d.defaclrole = current_user::regrole AND acl.grantee <> d.defaclrole)))
     OR EXISTS (SELECT 1 FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) acl
-      WHERE c.relnamespace = 'public'::regnamespace AND acl.grantee = 0)
+      WHERE c.relnamespace = 'public'::regnamespace AND (acl.grantee = 0 OR (c.relname = ANY($1::text[]) AND acl.grantee <> c.relowner)))
     OR EXISTS (SELECT 1 FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid
       CROSS JOIN LATERAL aclexplode(a.attacl) acl
-      WHERE c.relnamespace = 'public'::regnamespace AND a.attnum > 0 AND acl.grantee = 0) AS unsafe`);
+      WHERE c.relnamespace = 'public'::regnamespace AND a.attnum > 0 AND (acl.grantee = 0 OR (c.relname = ANY($1::text[]) AND acl.grantee <> c.relowner))) AS unsafe`, [splitTables]);
   if (defaults.unsafe) throw new Error('Unexpected preview default privileges.');
   const { rows } = await client.query<{ name: string; column_name: string | null; privilege: string; granted: boolean; delegated: boolean }>(`
     WITH objects AS (SELECT c.oid, c.relname AS name FROM pg_class c
@@ -88,23 +186,26 @@ async function checkSchema(client: PoolClient, expected: Awaited<ReturnType<type
     EXISTS (SELECT 1 FROM pg_namespace WHERE nspname NOT IN ('pg_catalog','pg_toast','information_schema','public')
       AND nspname !~ '^pg_(toast_)?temp_[0-9]+$')
     OR EXISTS (SELECT 1 FROM pg_extension WHERE extname <> 'plpgsql')
-    OR EXISTS (SELECT 1 FROM pg_proc WHERE pronamespace = 'public'::regnamespace)
     OR EXISTS (SELECT 1 FROM pg_type t WHERE typnamespace = 'public'::regnamespace AND typrelid = 0
       AND NOT EXISTS (SELECT 1 FROM pg_type row_type WHERE row_type.typarray = t.oid AND row_type.typrelid <> 0))
-    OR EXISTS (SELECT 1 FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
-      WHERE c.relnamespace = 'public'::regnamespace AND NOT t.tgisinternal)
     OR EXISTS (SELECT 1 FROM pg_rewrite r JOIN pg_class c ON c.oid = r.ev_class
       WHERE c.relnamespace = 'public'::regnamespace AND (c.relname <> 'ledger_entries' OR r.rulename <> '_RETURN'))
     OR EXISTS (SELECT 1 FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid
       WHERE c.relnamespace = 'public'::regnamespace)
     OR EXISTS (SELECT 1 FROM pg_event_trigger) AS found`);
   if (foreign.found) throw new Error('Unexpected objects in the preview schema.');
+  const split = rows.some(row => splitTables.includes(row.name) || row.name === splitKey);
+  await checkSplitCatalog(client, split);
   if (!rows.length) return 0;
   const full = rows.some(row => dormant.includes(row.name));
   const reporting = rows.some(row => row.name === 'reporting_exclusion_events' || row.name === 'reporting_exclusion_events_pkey');
-  if (reporting && !full) throw new Error('Unexpected objects in the preview schema.');
+  if ((reporting && !full) || (split && !reporting)) throw new Error('Unexpected objects in the preview schema.');
   const tables = full ? [...relations, ...dormant, ...(reporting ? ['reporting_exclusion_events'] : [])] : relations;
   const indexes = full ? [...m1Indexes, ...m3Indexes, ...(reporting ? ['reporting_exclusion_events_pkey'] : [])] : m1Indexes;
+  if (split) {
+    tables.push(...splitTables);
+    indexes.push(...splitTables.map(name => name + '_pkey'), splitKey);
+  }
   const expectedKinds = new Map([...tables.map((name): [string, string] => [name, name === 'ledger_entries' ? 'v' : 'r']),
     ...indexes.map((name): [string, string] => [name, 'i'])]);
   if (rows.length !== expectedKinds.size || rows.some(row => !row.owned || expectedKinds.get(row.name) !== row.kind)) {
@@ -112,13 +213,13 @@ async function checkSchema(client: PoolClient, expected: Awaited<ReturnType<type
   }
   const { rows: applied } = await client.query<{ name: string; checksum: string }>(
     'SELECT name, checksum FROM public.expenseer_migrations ORDER BY name');
-  const wanted = reporting ? expected : full ? expected.slice(0, 10) : expected.slice(0, 2);
+  const wanted = split ? expected : reporting ? expected.slice(0, 11) : full ? expected.slice(0, 10) : expected.slice(0, 2);
   if (applied.length !== wanted.length || applied.some((row, i) => row.name !== wanted[i].name || row.checksum !== wanted[i].checksum)) {
     throw new Error('Unexpected preview migration metadata.');
   }
   if (full) {
     const { rows: [state] } = await client.query<{ occupied: boolean }>(
-      'SELECT ' + [...dormant, ...(reporting ? ['reporting_exclusion_events'] : [])].map(name => 'EXISTS (SELECT 1 FROM public.' + name + ')').join(' OR ') + ' AS occupied');
+      'SELECT ' + [...dormant, ...(reporting ? ['reporting_exclusion_events'] : []), ...(split ? splitTables : [])].map(name => 'EXISTS (SELECT 1 FROM public.' + name + ')').join(' OR ') + ' AS occupied');
     if (state.occupied) throw new Error('Dormant preview feature tables must be empty.');
   }
   return wanted.length;

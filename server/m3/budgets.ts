@@ -22,13 +22,21 @@ export function budgetUsage(row: Usage) {
   return { ...row, remainingPaise: remaining.toString(), overBudget: remaining < 0n };
 }
 
-export async function readBudgets(pool: Pool, workspaceId: string, month: string) {
+export async function readBudgets(pool: Pool, workspaceId: string, month: string, includeSplits = false) {
   const { start, end } = monthBounds(month);
+  const originalSpending = `SELECT sum(t.amount_paise) FROM transactions t WHERE t.workspace_id = b.workspace_id
+        AND t.category_id = b.category_id AND t.kind = 'expense' AND t.voided_at IS NULL
+        AND t.occurred_at >= $3 AND t.occurred_at < $4`;
+  const spending = includeSplits ? `SELECT COALESCE((${originalSpending}
+        AND NOT EXISTS (SELECT 1 FROM expense_category_splits s
+          WHERE s.workspace_id = t.workspace_id AND s.transaction_id = t.id)), 0)
+      + COALESCE((SELECT sum(a.amount_paise) FROM expense_category_allocations a JOIN transactions t
+          ON t.workspace_id = a.workspace_id AND t.id = a.transaction_id
+        WHERE a.workspace_id = b.workspace_id AND a.category_id = b.category_id
+          AND t.kind = 'expense' AND t.voided_at IS NULL AND t.occurred_at >= $3 AND t.occurred_at < $4), 0)` : originalSpending;
   const { rows } = await pool.query<Usage>(`SELECT b.category_id AS "categoryId", c.name AS "categoryName",
       c.archived_at IS NOT NULL AS archived, b.version, b.limit_paise::text AS "limitPaise",
-      COALESCE((SELECT sum(t.amount_paise) FROM transactions t WHERE t.workspace_id = b.workspace_id
-        AND t.category_id = b.category_id AND t.kind = 'expense' AND t.voided_at IS NULL
-        AND t.occurred_at >= $3 AND t.occurred_at < $4), 0)::text AS "spentPaise"
+      COALESCE((${spending}), 0)::text AS "spentPaise"
     FROM monthly_budgets b JOIN categories c ON c.workspace_id = b.workspace_id AND c.id = b.category_id
     WHERE b.workspace_id = $1 AND b.month = $2 ORDER BY lower(c.name), c.id LIMIT 101`, [workspaceId, month, start, end]);
   if (rows.length > 100) conflict('budget_limit', 'This month has too many budgets to display completely.');
