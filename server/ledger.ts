@@ -103,9 +103,21 @@ async function lockTransaction(client: PoolClient, workspaceId: string, id: stri
   return current;
 }
 
-export async function updateTransaction(client: PoolClient, workspaceId: string, id: string, version: number, input: TransactionInput) {
+export async function updateTransaction(client: PoolClient, workspaceId: string, id: string, version: number, input: TransactionInput, protectFixtureSplits = false) {
   const current = await lockTransaction(client, workspaceId, id, version);
   const posting = asPosting(input);
+  if (protectFixtureSplits) {
+    const incompatible = await client.query(`SELECT 1 FROM expense_category_splits s
+      JOIN transactions t ON t.workspace_id = s.workspace_id AND t.id = s.transaction_id
+      WHERE s.workspace_id = $1 AND s.transaction_id = $2
+        AND (t.kind, t.account_id, t.destination_id, t.category_id, t.amount_paise, t.occurred_at)
+          IS DISTINCT FROM ($3::text, $4::uuid, $5::uuid, $6::uuid, $7::bigint, $8::timestamptz)`,
+    [workspaceId, id, posting.kind, posting.accountId, posting.destinationId ?? null,
+      posting.categoryId ?? null, posting.amountPaise, posting.occurredAt]);
+    if (incompatible.rows.length) {
+      conflict('expense_split_clear_required', 'Clear this expense’s category split before changing the posting, then reapply it.');
+    }
+  }
   await checkPosting(client, workspaceId, posting, current);
   await client.query(`UPDATE transactions SET kind = $3, account_id = $4, destination_id = $5, category_id = $6,
     amount_paise = $7, occurred_at = $8, notes = $9, version = version + 1 WHERE workspace_id = $1 AND id = $2`,

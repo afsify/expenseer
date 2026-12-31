@@ -35,21 +35,25 @@ import { changeSavedFilter, createSavedFilter, readSavedFilterForApply, readSave
 import { categoryRuleChange, categoryRuleInput, changeCategoryRule, createCategoryRule, readCategoryRules } from './m3/category-rules.ts';
 import { bulkExpenseInput, reassignExpenseCategory } from './m3/bulk-expense-category.ts';
 
+import { expenseCategorySplitService } from './m3/expense-category-split-service.ts';
+import { expenseSplitStorageInput } from './m3/expense-category-split-storage.ts';
+
 type Options = { pool: Pool; origin: string; localTest: boolean; staticDirectory?: string; hostedIngressToken?: string;
   enableCsvImport?: boolean; enableCategoryReports?: boolean; enableReconciliation?: boolean; enablePersonalCsv?: boolean;
-  enableLabels?: boolean; enableBudgets?: boolean; enableGoals?: boolean; enablePlannedPayments?: boolean; enableRecurringReminders?: boolean; enableTransactionTemplates?: boolean; enableExpenseForecast?: boolean; enableSavedHistoryFilters?: boolean; enableCategoryRules?: boolean; enableBulkExpenseCategory?: boolean; enableReportingExclusions?: boolean };
+  enableLabels?: boolean; enableBudgets?: boolean; enableGoals?: boolean; enablePlannedPayments?: boolean; enableRecurringReminders?: boolean; enableTransactionTemplates?: boolean; enableExpenseForecast?: boolean; enableSavedHistoryFilters?: boolean; enableCategoryRules?: boolean; enableBulkExpenseCategory?: boolean; enableReportingExclusions?: boolean; expenseSplitFixture?: 'synthetic-only' };
 type State = { session?: Session; token?: string; scope?: Scope };
 type Res = Response<unknown, State>;
 const unsafe = (method: string) => !['GET', 'HEAD', 'OPTIONS'].includes(method);
 export function createApp({ pool, origin, localTest, staticDirectory, hostedIngressToken,
   enableCsvImport = false, enableCategoryReports = false, enableReconciliation = false, enablePersonalCsv = false,
-  enableLabels = false, enableBudgets = false, enableGoals = false, enablePlannedPayments = false, enableRecurringReminders = false, enableTransactionTemplates = false, enableExpenseForecast = false, enableSavedHistoryFilters = false, enableCategoryRules = false, enableBulkExpenseCategory = false, enableReportingExclusions = false }: Options) {
+  enableLabels = false, enableBudgets = false, enableGoals = false, enablePlannedPayments = false, enableRecurringReminders = false, enableTransactionTemplates = false, enableExpenseForecast = false, enableSavedHistoryFilters = false, enableCategoryRules = false, enableBulkExpenseCategory = false, enableReportingExclusions = false, expenseSplitFixture }: Options) {
   const app = express();
   const api = express.Router();
   const auth = express.Router();
   const privateApi = express.Router();
   const requiredHost = new URL(origin).host;
   const hosted = hostedIngressToken !== undefined;
+  const protectFixtureSplits = !hosted && localTest === true && expenseSplitFixture === 'synthetic-only' && new URL(origin).hostname === '127.0.0.1';
   const forecastEnabled = !hosted && localTest && enableExpenseForecast && enablePlannedPayments && enableRecurringReminders;
   const cookieOptions = { httpOnly: true, sameSite: 'strict' as const, path: '/api/v1', secure: hosted };
   const apiRate = fixedWindow(300, 60_000);
@@ -302,7 +306,7 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
     const transactionId = id(req);
     const input = check(schema.postingPatch, req.body);
     res.json(await command(req, res, 'transaction.update', { transactionId, ...input },
-      client => updateTransaction(client, scope(res).workspaceId, transactionId, input.version, input.transaction)));
+      client => updateTransaction(client, scope(res).workspaceId, transactionId, input.version, input.transaction, protectFixtureSplits)));
   });
   privateApi.post('/transactions/:id/void', async (req, res: Res) => {
     const transactionId = id(req);
@@ -310,6 +314,34 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
     res.json(await command(req, res, 'transaction.void', { transactionId, ...input },
       client => voidTransaction(client, scope(res).workspaceId, transactionId, input.version)));
   });
+  if (protectFixtureSplits) {
+    const splits = expenseCategorySplitService(pool, { hosted, localTest, enabled: true });
+    const replaceSplitBody = expenseSplitStorageInput.omit({ transactionId: true });
+    const clearSplitBody = expenseSplitStorageInput.pick({ version: true });
+
+    const syntheticSplitOwner = async (req: Request, res: Res, next: NextFunction) => {
+      if (req.socket.remoteAddress !== '127.0.0.1') throw new HttpError(404, 'not_found', 'This API route is unavailable.');
+      const session = await sessionFor(pool, res.locals.token!, true);
+      const owner = scope(res);
+      if (!session || session.isAdmin || session.plan !== 'free' || session.userId !== owner.userId
+          || session.workspaceId !== owner.workspaceId) {
+        throw new HttpError(404, 'not_found', 'This API route is unavailable.');
+      }
+      next();
+    };
+
+    privateApi.get('/transactions/:id/expense-category-split', syntheticSplitOwner, async (req, res: Res) => {
+      res.json(await splits.read(scope(res), id(req)));
+    });
+    privateApi.put('/transactions/:id/expense-category-split', syntheticSplitOwner, async (req, res: Res) => {
+      const input = check(replaceSplitBody, req.body);
+      res.json(await splits.replace(scope(res), req.get('Idempotency-Key'), { ...input, transactionId: id(req) }));
+    });
+    privateApi.delete('/transactions/:id/expense-category-split', syntheticSplitOwner, async (req, res: Res) => {
+      const input = check(clearSplitBody, req.body);
+      res.json(await splits.clear(scope(res), req.get('Idempotency-Key'), { ...input, transactionId: id(req) }));
+    });
+  }
   if (!hosted && localTest && enableReportingExclusions) {
     privateApi.get('/transactions/:id/reporting-exclusion', async (req, res: Res) => {
       res.json(await readReportingExclusion(pool, scope(res), id(req)));
@@ -507,7 +539,7 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
     privateApi.post('/bulk-expense-category', async (req, res: Res) => {
       const input = check(bulkExpenseInput, req.body);
       res.json(await command(req, res, 'expense.bulk-category', input,
-        client => reassignExpenseCategory(client, scope(res).workspaceId, input)));
+        client => reassignExpenseCategory(client, scope(res).workspaceId, input, protectFixtureSplits)));
     });
   }
   api.use(privateApi);

@@ -14,7 +14,7 @@ export const bulkExpenseInput = z.strictObject({
       'Each transaction must be selected only once.'),
 });
 
-export async function reassignExpenseCategory(client: PoolClient, workspaceId: string, input: z.infer<typeof bulkExpenseInput>) {
+export async function reassignExpenseCategory(client: PoolClient, workspaceId: string, input: z.infer<typeof bulkExpenseInput>, protectFixtureSplits = false) {
   const category = await client.query(`SELECT 1 FROM categories
     WHERE workspace_id = $1 AND id = $2 AND kind = 'expense' AND archived_at IS NULL FOR UPDATE`, [workspaceId, input.categoryId]);
   if (category.rowCount !== 1) missing('Active expense category');
@@ -33,6 +33,13 @@ export async function reassignExpenseCategory(client: PoolClient, workspaceId: s
     if (row.category_id !== input.categoryId) {
       if (row.version === 2147483647) conflict('bulk_expense_version_limit', 'A selected expense cannot accept another revision.');
       changed.push(row.id);
+    }
+  }
+  if (protectFixtureSplits) {
+    const split = await client.query(`SELECT 1 FROM expense_category_splits
+      WHERE workspace_id = $1 AND transaction_id = ANY($2::uuid[]) LIMIT 1`, [workspaceId, [...versions.keys()]]);
+    if (split.rows.length) {
+      conflict('expense_split_clear_required', 'Clear category splits on the selected expenses before bulk recategorization.');
     }
   }
   if (changed.length) {
