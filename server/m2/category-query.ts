@@ -12,6 +12,7 @@ const maxRows = 5000;
 type Row = Parameters<typeof categoryReport>[0][number];
 type DbRow = Omit<Row, 'occurredAt' | 'voidedAt'> & {
   workspaceId: string;
+  excluded?: boolean;
   occurredAt: Date | string;
   voidedAt: Date | string | null;
 };
@@ -32,9 +33,12 @@ function ledgerTimestamp(value: Date | string): string {
   return value instanceof Date && Number.isFinite(value.getTime()) ? value.toISOString() : '';
 }
 
-export async function readCategoryReport(pool: Pool, scope: Readonly<Scope>, query: unknown) {
+export async function readCategoryReport(pool: Pool, scope: Readonly<Scope>, query: unknown, includeExclusionStatus = false) {
   const { from, to } = check(range, query);
-  const { rows } = await pool.query<DbRow>(reportRows, [scope.workspaceId, from, to, maxRows + 1]);
+  const sql = includeExclusionStatus ? reportRows.replace('t.voided_at AS "voidedAt"',
+    't.voided_at AS "voidedAt", COALESCE((SELECT e.excluded FROM reporting_exclusion_events e'
+    + ' WHERE e.workspace_id = t.workspace_id AND e.transaction_id = t.id ORDER BY e.transaction_version DESC LIMIT 1), false) AS excluded') : reportRows;
+  const { rows } = await pool.query<DbRow>(sql, [scope.workspaceId, from, to, maxRows + 1]);
   if (rows.length > maxRows) {
     throw new HttpError(422, 'report_range_too_large', 'Choose a shorter range to include all matching transactions.');
   }
@@ -47,5 +51,11 @@ export async function readCategoryReport(pool: Pool, scope: Readonly<Scope>, que
   }
   const report = categoryReport(snapshot, from, to);
   if (!report.ok) throw invalid();
-  return report;
+  if (!includeExclusionStatus) return report;
+  const excluded = rows.filter(row => row.kind === 'expense' && row.excluded === true);
+  const ids = new Set(excluded.map(row => row.id));
+  const included = ids.size ? categoryReport(snapshot.filter(row => !ids.has(row.id)), from, to) : report;
+  if (!included.ok) throw invalid();
+  return { ...included, reportingExclusions: { count: excluded.length,
+    amountPaise: excluded.reduce((sum, row) => sum + BigInt(row.amountPaise), 0n).toString() } };
 }

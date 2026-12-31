@@ -76,7 +76,7 @@ test('actual launcher protects the hosted synthetic ledger through a TLS edge an
 
   async function start() {
     const env: NodeJS.ProcessEnv = { ...process.env, PORT: String(gatewayPort),
-      EXPENSEER_GATEWAY_APP_PORT: String(appPort), EXPENSEER_GATEWAY_REVIEW_KEY: reviewKey };
+      EXPENSEER_GATEWAY_APP_PORT: String(appPort), EXPENSEER_GATEWAY_REVIEW_KEY: reviewKey, EXPENSEER_M2_REPORTING_EXCLUSIONS: '1' };
     delete env.EXPENSEER_PREVIEW_INGRESS_TOKEN;
     delete env.EXPENSEER_CI_PASSWORD_ONE;
     delete env.EXPENSEER_CI_PASSWORD_TWO;
@@ -159,6 +159,9 @@ test('actual launcher protects the hosted synthetic ledger through a TLS edge an
     for (const route of ['/imports/csv/preview', '/accounts/aaaaaaaa-0000-4000-8000-000000000001/reconcile', '/bulk-expense-category']) {
       assert.equal((await send('/api/v1' + route, mutationHeaders(), 'POST', {})).status, 404);
     }
+    const reportingRoute = '/api/v1/transactions/aaaaaaaa-0000-4000-8000-000000000001/reporting-exclusion';
+    assert.equal((await send(reportingRoute, first.authenticated)).status, 404);
+    assert.equal((await send(reportingRoute, mutationHeaders(), 'PATCH', { excluded: true, version: 1 })).status, 404);
     let accountId: string;
     if (provisioned) {
       const created = await send('/api/v1/accounts', mutationHeaders(), 'POST',

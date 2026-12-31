@@ -3,6 +3,12 @@ import { api, RequestFailure } from '../api.ts';
 import { Money } from '../widgets.tsx';
 import { createReportController, ReportTooLarge } from './report-controller.ts';
 
+function ReportExclusions({ value }: { value: unknown }) {
+  if (!value || typeof value !== 'object' || !('count' in value) || !('amountPaise' in value)
+      || typeof value.count !== 'number' || typeof value.amountPaise !== 'string' || !/^\d+$/.test(value.amountPaise)) return null;
+  return <><dt>Excluded expenses</dt><dd>{value.count} · <Money value={value.amountPaise} /> omitted from these totals</dd></>;
+}
+
 export function CategoryReport() {
   const [controller] = useState(() => createReportController(async (path, signal) => {
     try {
@@ -38,6 +44,7 @@ export function CategoryReport() {
       <dl className="detail-list">
         <dt>Income</dt><dd><Money value={state.report.incomePaise} /></dd>
         <dt>Expenses</dt><dd><Money value={state.report.expensesPaise} /></dd>
+        {'reportingExclusions' in state.report && <ReportExclusions value={state.report.reportingExclusions} />}
         <dt>Net flow</dt><dd><Money value={state.report.netFlowPaise} /></dd>
       </dl>
       {(['income', 'expense'] as const).map(kind => {

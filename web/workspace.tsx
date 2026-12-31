@@ -318,7 +318,7 @@ function Operations({ signOut }: { signOut: () => void }) {
   </main>;
 }
 
-type WorkspaceIdentity = Identity & { features?: { reconciliation?: boolean; personalCsv?: boolean; labels?: boolean; budgets?: boolean; goals?: boolean; plannedPayments?: boolean; recurringReminders?: boolean; transactionTemplates?: boolean; expenseForecast?: boolean; savedHistoryFilters?: boolean; categoryRules?: boolean; bulkExpenseCategory?: boolean } };
+type WorkspaceIdentity = Identity & { features?: { reconciliation?: boolean; personalCsv?: boolean; labels?: boolean; budgets?: boolean; goals?: boolean; plannedPayments?: boolean; recurringReminders?: boolean; transactionTemplates?: boolean; expenseForecast?: boolean; savedHistoryFilters?: boolean; categoryRules?: boolean; bulkExpenseCategory?: boolean; reportingExclusions?: boolean } };
 
 export function Workspace({ enableCsvImport = false, enableCategoryReports = false, enableReconciliation = false }: {
   enableCsvImport?: boolean; enableCategoryReports?: boolean; enableReconciliation?: boolean;
@@ -506,6 +506,7 @@ export function Workspace({ enableCsvImport = false, enableCategoryReports = fal
       {selection.kind === 'account' && <AccountDetail id={selection.id} identity={identity} select={select} changed={changed} />}
       {selection.kind === 'transaction' && modalAttempts.length === 0 && <PostingDetail id={selection.id}
         submit={submitPosting} busy={busy} close={close} revision={revision}
+        reportingCsrf={identity.features?.reportingExclusions === true ? identity.csrfToken : undefined} onReportingChanged={changed}
         onClone={cloneSession === posting && posting ? clone => select({ kind: 'add', title: 'Review cloned transaction draft', clone }) : undefined}
         labels={identity.features?.labels === true && <TransactionLabelEditor transactionId={selection.id}
           csrf={identity.csrfToken} revision={revision} changed={changed} />} />}

@@ -17,6 +17,7 @@ import { runCsvImportCommand } from './m2/csv-command.ts';
 import { loadBoundedImportSnapshot } from './m2/csv-snapshot.ts';
 import { previewCsvImport } from './m2/csv-preview.ts';
 import { readCategoryReport } from './m2/category-query.ts';
+import { readReportingExclusion, reportingExclusionInput, setReportingExclusion } from './m2/reporting-exclusions.ts';
 import { readStatementComparison } from './m2/reconciliation-query.ts';
 import { readPersonalCsv } from './m2/personal-export.ts';
 import { assignmentInput, createLabel, labelInput, readTransactionLabels, setTransactionLabel } from './m2/labels.ts';
@@ -36,13 +37,13 @@ import { bulkExpenseInput, reassignExpenseCategory } from './m3/bulk-expense-cat
 
 type Options = { pool: Pool; origin: string; localTest: boolean; staticDirectory?: string; hostedIngressToken?: string;
   enableCsvImport?: boolean; enableCategoryReports?: boolean; enableReconciliation?: boolean; enablePersonalCsv?: boolean;
-  enableLabels?: boolean; enableBudgets?: boolean; enableGoals?: boolean; enablePlannedPayments?: boolean; enableRecurringReminders?: boolean; enableTransactionTemplates?: boolean; enableExpenseForecast?: boolean; enableSavedHistoryFilters?: boolean; enableCategoryRules?: boolean; enableBulkExpenseCategory?: boolean };
+  enableLabels?: boolean; enableBudgets?: boolean; enableGoals?: boolean; enablePlannedPayments?: boolean; enableRecurringReminders?: boolean; enableTransactionTemplates?: boolean; enableExpenseForecast?: boolean; enableSavedHistoryFilters?: boolean; enableCategoryRules?: boolean; enableBulkExpenseCategory?: boolean; enableReportingExclusions?: boolean };
 type State = { session?: Session; token?: string; scope?: Scope };
 type Res = Response<unknown, State>;
 const unsafe = (method: string) => !['GET', 'HEAD', 'OPTIONS'].includes(method);
 export function createApp({ pool, origin, localTest, staticDirectory, hostedIngressToken,
   enableCsvImport = false, enableCategoryReports = false, enableReconciliation = false, enablePersonalCsv = false,
-  enableLabels = false, enableBudgets = false, enableGoals = false, enablePlannedPayments = false, enableRecurringReminders = false, enableTransactionTemplates = false, enableExpenseForecast = false, enableSavedHistoryFilters = false, enableCategoryRules = false, enableBulkExpenseCategory = false }: Options) {
+  enableLabels = false, enableBudgets = false, enableGoals = false, enablePlannedPayments = false, enableRecurringReminders = false, enableTransactionTemplates = false, enableExpenseForecast = false, enableSavedHistoryFilters = false, enableCategoryRules = false, enableBulkExpenseCategory = false, enableReportingExclusions = false }: Options) {
   const app = express();
   const api = express.Router();
   const auth = express.Router();
@@ -192,6 +193,7 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
       ...(forecastEnabled && workspaceId && !isAdmin && plan === 'free' ? { expenseForecast: true } : {}),
       ...(!hosted && localTest && enableSavedHistoryFilters && workspaceId && !isAdmin && plan === 'free' ? { savedHistoryFilters: true } : {}),
       ...(!hosted && localTest && enableCategoryRules && workspaceId && !isAdmin && plan === 'free' ? { categoryRules: true } : {}),
+      ...(!hosted && localTest && enableReportingExclusions && workspaceId && !isAdmin && plan === 'free' ? { reportingExclusions: true } : {}),
       ...(!hosted && localTest && enableBulkExpenseCategory && workspaceId && !isAdmin && plan === 'free' ? { bulkExpenseCategory: true } : {}),
     };
     res.json({ name, workspaceName, plan, showArchivedAccounts, csrfToken, isAdmin,
@@ -321,7 +323,7 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
   }
   if (!hosted && enableCategoryReports) {
     privateApi.get('/reports/categories', async (req, res: Res) => {
-      res.json(await readCategoryReport(pool, scope(res), req.query));
+      res.json(await readCategoryReport(pool, scope(res), req.query, !hosted && localTest && enableReportingExclusions));
     });
   }
   if (!hosted && enableReconciliation) {
@@ -495,6 +497,17 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
       const input = check(bulkExpenseInput, req.body);
       res.json(await command(req, res, 'expense.bulk-category', input,
         client => reassignExpenseCategory(client, scope(res).workspaceId, input)));
+    });
+  }
+  if (!hosted && localTest && enableReportingExclusions) {
+    privateApi.get('/transactions/:id/reporting-exclusion', async (req, res: Res) => {
+      res.json(await readReportingExclusion(pool, scope(res), id(req)));
+    });
+    privateApi.patch('/transactions/:id/reporting-exclusion', async (req, res: Res) => {
+      const transactionId = id(req);
+      const input = check(reportingExclusionInput, req.body);
+      res.json(await command(req, res, 'transaction.reporting-exclusion', { transactionId, ...input },
+        client => setReportingExclusion(client, scope(res), transactionId, input)));
     });
   }
   api.use(privateApi);

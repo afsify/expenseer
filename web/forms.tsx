@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import { CategorySuggestion } from './m3/CategorySuggestion.tsx';
+import { ReportingExclusion } from './m2/ReportingExclusion.tsx';
 import type { FormEvent, ReactNode } from 'react';
 import { accountKinds, transactionKinds } from '../shared/contracts.ts';
 import type { Account, Category, Identity, Transaction, TransactionInput, TransactionKind } from '../shared/contracts.ts';
@@ -136,9 +137,10 @@ export function PostingForm({ item, draft, clone, submit, busy, onCreateAccount,
   </form>;
 }
 
-export function PostingDetail({ id, submit, busy, close, revision, labels, onClone }: {
+export function PostingDetail({ id, submit, busy, close, revision, labels, onClone, reportingCsrf, onReportingChanged }: {
   id: string; submit: SubmitPosting; busy: boolean; close: () => void; revision?: number; labels?: ReactNode;
   onClone?: (draft: CloneDraft) => void;
+  reportingCsrf?: string; onReportingChanged?: () => void;
 }) {
   const result = useRequest<Transaction>('/transactions/' + id, revision);
   const [error, setError] = useState('');
@@ -170,6 +172,9 @@ export function PostingDetail({ id, submit, busy, close, revision, labels, onClo
       <dt>Notes</dt><dd>{item.notes || '—'}</dd><dt>Status</dt><dd>{item.voidedAt ? 'Voided' : 'Active'}</dd>
     </dl>
     {labels}
+    {reportingCsrf && onReportingChanged && !item.voidedAt && item.kind === 'expense' &&
+      <ReportingExclusion key={id} id={id} csrf={reportingCsrf} revision={revision}
+        changed={() => { result.retry(); onReportingChanged(); }} />}
     {!item.voidedAt && <div className="actions">
       <button className="button primary" onClick={() => setView('edit')}>Edit transaction</button>
       {onClone && cloned && <button type="button" className="button secondary" disabled={busy}

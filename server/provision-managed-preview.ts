@@ -18,7 +18,7 @@ const dormant = ['labels', 'transaction_labels', 'monthly_budgets', 'savings_goa
   'recurring_reminders', 'transaction_templates', 'saved_history_filters', 'category_rules'];
 const names = ['001_foundation.sql', '002_ledger.sql', '003_transaction_labels.sql', '004_monthly_budgets.sql',
   '005_savings_goals.sql', '006_planned_payments.sql', '007_recurring_reminders.sql', '008_transaction_templates.sql',
-  '009_saved_history_filters.sql', '010_category_rules.sql'];
+  '009_saved_history_filters.sql', '010_category_rules.sql', '011_reporting_exclusions.sql'];
 const m1Indexes = [...relations.filter(name => name !== 'ledger_entries').map(name => name + '_pkey'),
   'users_email_key', 'memberships_user_id_key', 'sessions_user', 'local_auth_tokens_user_id_purpose_key',
   'accounts_workspace_id_id_currency_key', 'accounts_name', 'categories_workspace_id_id_kind_key',
@@ -101,8 +101,10 @@ async function checkSchema(client: PoolClient, expected: Awaited<ReturnType<type
   if (foreign.found) throw new Error('Unexpected objects in the preview schema.');
   if (!rows.length) return 0;
   const full = rows.some(row => dormant.includes(row.name));
-  const tables = full ? [...relations, ...dormant] : relations;
-  const indexes = full ? [...m1Indexes, ...m3Indexes] : m1Indexes;
+  const reporting = rows.some(row => row.name === 'reporting_exclusion_events' || row.name === 'reporting_exclusion_events_pkey');
+  if (reporting && !full) throw new Error('Unexpected objects in the preview schema.');
+  const tables = full ? [...relations, ...dormant, ...(reporting ? ['reporting_exclusion_events'] : [])] : relations;
+  const indexes = full ? [...m1Indexes, ...m3Indexes, ...(reporting ? ['reporting_exclusion_events_pkey'] : [])] : m1Indexes;
   const expectedKinds = new Map([...tables.map((name): [string, string] => [name, name === 'ledger_entries' ? 'v' : 'r']),
     ...indexes.map((name): [string, string] => [name, 'i'])]);
   if (rows.length !== expectedKinds.size || rows.some(row => !row.owned || expectedKinds.get(row.name) !== row.kind)) {
@@ -110,13 +112,13 @@ async function checkSchema(client: PoolClient, expected: Awaited<ReturnType<type
   }
   const { rows: applied } = await client.query<{ name: string; checksum: string }>(
     'SELECT name, checksum FROM public.expenseer_migrations ORDER BY name');
-  const wanted = full ? expected : expected.slice(0, 2);
+  const wanted = reporting ? expected : full ? expected.slice(0, 10) : expected.slice(0, 2);
   if (applied.length !== wanted.length || applied.some((row, i) => row.name !== wanted[i].name || row.checksum !== wanted[i].checksum)) {
     throw new Error('Unexpected preview migration metadata.');
   }
   if (full) {
     const { rows: [state] } = await client.query<{ occupied: boolean }>(
-      'SELECT ' + dormant.map(name => 'EXISTS (SELECT 1 FROM public.' + name + ')').join(' OR ') + ' AS occupied');
+      'SELECT ' + [...dormant, ...(reporting ? ['reporting_exclusion_events'] : [])].map(name => 'EXISTS (SELECT 1 FROM public.' + name + ')').join(' OR ') + ' AS occupied');
     if (state.occupied) throw new Error('Dormant preview feature tables must be empty.');
   }
   return wanted.length;

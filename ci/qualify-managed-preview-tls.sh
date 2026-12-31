@@ -274,7 +274,7 @@ initial=$(fixture_ids)
 test "$(admin_provision -d expenseer_preview -c 'SELECT count(DISTINCT workspace_id) FROM memberships')" = 2
 provision "$EXPENSEER_CI_PASSWORD_ONE"
 test "$(fixture_ids)" = "$initial"
-test "$(admin_provision -d expenseer_preview -c 'SELECT count(*) FROM expenseer_migrations')" = 10
+test "$(admin_provision -d expenseer_preview -c 'SELECT count(*) FROM expenseer_migrations')" = 11
 
 stage=managed-provision-recovery
 # Simulate an interrupted verification on the runner's second fictional user.
@@ -295,6 +295,9 @@ admin_provision -d postgres -c 'ALTER ROLE expenseer_preview_runtime NOCREATEDB'
 test "$(fixture_ids)" = "$initial"
 
 stage=managed-provision-dormant-denials
+admin_provision -d expenseer_preview -c 'GRANT SELECT ON reporting_exclusion_events TO expenseer_preview_runtime'
+expect_provision_hold "$EXPENSEER_CI_PASSWORD_ONE"
+admin_provision -d expenseer_preview -c 'REVOKE SELECT ON reporting_exclusion_events FROM expenseer_preview_runtime'
 admin_provision -d expenseer_preview -c 'GRANT INSERT ON monthly_budgets TO expenseer_preview_runtime'
 expect_provision_hold "$EXPENSEER_CI_PASSWORD_ONE"
 admin_provision -d expenseer_preview -c 'REVOKE INSERT ON monthly_budgets FROM expenseer_preview_runtime'
@@ -361,7 +364,7 @@ test "$(admin_provision -d expenseer_preview -c "SELECT to_regclass('public.labe
 admin_provision -d expenseer_preview -c "UPDATE expenseer_migrations SET checksum = '$checksum' WHERE name = '002_ledger.sql'"
 provision "$EXPENSEER_CI_PASSWORD_ONE"
 test "$(fixture_ids)" = "$upgrade_ids"
-test "$(admin_provision -d expenseer_preview -c 'SELECT count(*) FROM expenseer_migrations')" = 10
+test "$(admin_provision -d expenseer_preview -c 'SELECT count(*) FROM expenseer_migrations')" = 11
 provision "$EXPENSEER_CI_PASSWORD_ONE"
 test "$(fixture_ids)" = "$upgrade_ids"
 
@@ -373,14 +376,14 @@ for sql in 'CREATE TABLE public.must_fail (id integer)' 'SELECT token_hash FROM 
   if runtime_sql -c "$sql" >"$work/runtime-denial.log" 2>&1; then exit 1; fi
   grep -Fq '42501' "$work/runtime-denial.log"
 done
-test "$(runtime_sql -c 'SELECT count(*) FROM expenseer_migrations')" = 10
-for table in labels transaction_labels monthly_budgets savings_goals planned_payments recurring_reminders transaction_templates saved_history_filters category_rules; do
+test "$(runtime_sql -c 'SELECT count(*) FROM expenseer_migrations')" = 11
+for table in labels transaction_labels monthly_budgets savings_goals planned_payments recurring_reminders transaction_templates saved_history_filters category_rules reporting_exclusion_events; do
   if runtime_sql -c "SELECT * FROM public.$table LIMIT 0" >"$work/runtime-denial.log" 2>&1; then exit 1; fi
   grep -Fq '42501' "$work/runtime-denial.log"
 done
 export EXPENSEER_M2_CSV_IMPORT=1 EXPENSEER_M2_CATEGORY_REPORTS=1 EXPENSEER_M2_RECONCILIATION=1 EXPENSEER_M2_PERSONAL_CSV=1 EXPENSEER_M2_LABELS=1
 export EXPENSEER_M3_BUDGETS=1 EXPENSEER_M3_GOALS=1 EXPENSEER_M3_PLANNED_PAYMENTS=1 EXPENSEER_M3_RECURRING_REMINDERS=1
-export EXPENSEER_M3_TRANSACTION_TEMPLATES=1 EXPENSEER_M3_EXPENSE_FORECAST=1 EXPENSEER_M3_SAVED_HISTORY_FILTERS=1 EXPENSEER_M3_CATEGORY_RULES=1 EXPENSEER_M3_BULK_EXPENSE_CATEGORY=1
+export EXPENSEER_M3_TRANSACTION_TEMPLATES=1 EXPENSEER_M3_EXPENSE_FORECAST=1 EXPENSEER_M3_SAVED_HISTORY_FILTERS=1 EXPENSEER_M3_CATEGORY_RULES=1 EXPENSEER_M3_BULK_EXPENSE_CATEGORY=1 EXPENSEER_M2_REPORTING_EXCLUSIONS=1
 unset owner_password
 export EXPENSEER_PREVIEW_PG_PASSWORD="$reviewer_runtime" EXPENSEER_CI_PROVISIONED=1
 unset EXPENSEER_CI_ACCOUNT_ONE

@@ -2,7 +2,8 @@ import type { Direction } from '../../shared/contracts.ts';
 import { validLedgerDate } from '../../shared/money.ts';
 
 type Group = Readonly<{ categoryId: string; categoryName: string; kind: Direction; count: number; amountPaise: string }>;
-type Report = Readonly<{ incomePaise: string; expensesPaise: string; netFlowPaise: string; groups: readonly Group[] }>;
+type Report = Readonly<{ incomePaise: string; expensesPaise: string; netFlowPaise: string; groups: readonly Group[];
+  reportingExclusions?: Readonly<{ count: number; amountPaise: string }> }>;
 type Dates = Readonly<{ from: string; through: string }>;
 type State = Readonly<{ dates: Dates; phase: 'idle' | 'loading' | 'ready' | 'empty' | 'error' | 'too-large';
   report?: Report; error?: string }>;
@@ -57,8 +58,17 @@ function readReport(value: unknown, range: ReturnType<typeof reportRange>): Repo
   });
   if (value.incomePaise !== income.toString() || value.expensesPaise !== expenses.toString()
       || value.netFlowPaise !== (income - expenses).toString()) throw badReport();
+  let reportingExclusions: Report['reportingExclusions'];
+  if ('reportingExclusions' in value) {
+    const omitted = value.reportingExclusions;
+    if (!object(omitted) || typeof omitted.count !== 'number' || !Number.isSafeInteger(omitted.count)
+        || omitted.count < 0 || rows + omitted.count > 5000 || !paise(omitted.amountPaise)
+        || BigInt(omitted.amountPaise) < 0n || (omitted.count === 0) !== (BigInt(omitted.amountPaise) === 0n)) throw badReport();
+    reportingExclusions = Object.freeze({ count: omitted.count, amountPaise: omitted.amountPaise });
+  }
   return Object.freeze({ groups: Object.freeze(groups), incomePaise: value.incomePaise,
-    expensesPaise: value.expensesPaise, netFlowPaise: value.netFlowPaise });
+    expensesPaise: value.expensesPaise, netFlowPaise: value.netFlowPaise,
+    ...(reportingExclusions ? { reportingExclusions } : {}) });
 }
 
 export function createReportController(load: Load) {
@@ -89,7 +99,8 @@ export function createReportController(load: Load) {
       const value = await load('/reports/categories?' + new URLSearchParams(range), request.signal);
       if (pending !== request) return;
       const report = readReport(value, range);
-      publish(report.groups.length ? { dates, phase: 'ready', report } : { dates, phase: 'empty' });
+      publish(report.groups.length || (report.reportingExclusions?.count ?? 0) > 0
+        ? { dates, phase: 'ready', report } : { dates, phase: 'empty' });
     } catch (error) {
       if (pending !== request) return;
       const failure = error instanceof Error && !(error instanceof TypeError)

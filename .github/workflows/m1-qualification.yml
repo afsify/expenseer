@@ -5,7 +5,7 @@ permissions:
   contents: read
 jobs:
   synthetic:
-    if: github.ref_type == 'branch' && github.ref_name == 'm3-bulk-expense-category-qualification'
+    if: github.ref_type == 'branch' && github.ref_name == 'm2-reporting-exclusion-qualification'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -25,6 +25,7 @@ jobs:
       EXPENSEER_M3_SAVED_HISTORY_FILTERS: '0'
       EXPENSEER_M3_CATEGORY_RULES: '0'
       EXPENSEER_M3_BULK_EXPENSE_CATEGORY: '0'
+      EXPENSEER_M2_REPORTING_EXCLUSIONS: '0'
       VITE_EXPENSEER_M2_CSV_IMPORT: '0'
       VITE_EXPENSEER_M2_CATEGORY_REPORTS: '0'
       VITE_EXPENSEER_M2_RECONCILIATION: '0'
@@ -43,7 +44,7 @@ jobs:
           test "$(node --version)" = v22.23.5
           test "$(id -u)" -ne 0
           test ! -e .env && test ! -L .env
-          printf '%s  %s\n' '44fa7feb09f33f5992abfa21e5d3c13f5ee40cd9f6b35360e9a2448d3f4c7843' ci/authenticated-browser-linux-ci.mjs | sha256sum --check --status
+          printf '%s  %s\n' '1e9aed34067da478c3a54950a73fb661b2f8357e10c8412dab9912834a85a722' ci/authenticated-browser-linux-ci.mjs | sha256sum --check --status
           browser=$(command -v google-chrome)
           test -x "$(realpath "$browser")"
       - name: Install locked dependencies and check assembled M1 through M3 source
@@ -67,6 +68,7 @@ jobs:
           node --experimental-test-isolation=none --test tests/m3-bulk-expense-category.test.ts
           node --experimental-test-isolation=none --test tests/preview-gateway.test.ts
           node --experimental-test-isolation=none --test tests/preview-provisioning.test.ts
+          node --experimental-test-isolation=none --test tests/m2-reporting-exclusions.test.ts
           npm run typecheck
           npm run lint
           npm run build
@@ -257,6 +259,12 @@ jobs:
           fi
           for count in 'tests 1' 'pass 1' 'fail 0' 'cancelled 0' 'skipped 0'; do grep -Fxq "# $count" "$work/m3-bulk-expense-category.log"; done
           printf '%s\n' 'PASS M3 atomic bulk category validation, replay and ledger isolation'
+          if ! TEST_DATABASE_URL="postgres://expenseer_test:$test_db@127.0.0.1:55432/expenseer_test" EXPENSEER_CI_M2_DISPOSABLE=1 node --experimental-test-isolation=none --test tests/m2-reporting-exclusions-postgres.test.ts >"$work/m2-reporting-exclusions.log" 2>&1; then
+            grep -E '^# (tests|pass|fail|cancelled|skipped) [0-9]+$' "$work/m2-reporting-exclusions.log" || true
+            exit 1
+          fi
+          for count in 'tests 1' 'pass 1' 'fail 0' 'cancelled 0' 'skipped 0'; do grep -Fxq "# $count" "$work/m2-reporting-exclusions.log"; done
+          printf '%s\n' 'PASS M2 reporting inclusion toggle, owner scope and financial isolation'
           unset test_db
           dev_url="postgres://expenseer_dev:$dev@127.0.0.1:55432/expenseer_dev"
           unset dev
@@ -298,6 +306,7 @@ jobs:
           export EXPENSEER_M3_SAVED_HISTORY_FILTERS=1
           export EXPENSEER_M3_CATEGORY_RULES=1
           export EXPENSEER_M3_BULK_EXPENSE_CATEGORY=1
+          export EXPENSEER_M2_REPORTING_EXCLUSIONS=1
           start_app
           printf '{"stage":"m2","email":"smoke-desktop-%s@example.test","password":"%s","otherEmail":"smoke-mobile-%s@example.test","otherPassword":"%s"}\n' "$suffix" "$desktop_pw" "$suffix" "$mobile_pw" |
             node ci/authenticated-browser-linux-ci.mjs

@@ -966,6 +966,22 @@ try {
    assert.equal(await evaluate(()=>window.bulkCategoryPosts),1);
    pass('bulk expense review cancels without POST and confirms exactly one atomic batch');
   }
+  {
+   current='M2 reversible category report exclusion';
+   await nav('/app/transactions','Activity');
+   await fill('input[name=search]','Browser expense');
+   await button('Apply filters','section.filters button');
+   await button('Browser expense','.history-results .ledger-row');
+   await button('Exclude from category reports','dialog[open] button');
+   await check(()=>document.querySelector('dialog[open] section[aria-label="Category report inclusion"]')?.innerText
+    .includes('Excluded from category reports'),'visible excluded status');
+   await button('Include in category reports','dialog[open] button');
+   await check(()=>document.querySelector('dialog[open] section[aria-label="Category report inclusion"]')?.innerText
+    .includes('Included in category reports'),'visible restored status');
+   await click('dialog [aria-label="Close dialog"]');
+   await noDialog();
+   pass('report inclusion is reversible in transaction detail');
+  }
   await storage();
   await signOut();
 
