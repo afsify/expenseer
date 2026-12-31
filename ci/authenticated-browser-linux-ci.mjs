@@ -880,6 +880,53 @@ try {
    pass('saved Activity filters survive reload, rename, apply and remove without browser persistence or financial change');
    return savedFilterItem.id;
   })();
+  const savedRuleOwnerId = await (async()=>{
+   current='M3 explicit category suggestion in an unsaved draft';
+   const savedRulePanel='section[aria-label="Category suggestion rules"]';
+   const savedRuleNote='Fictional LITERAL.* purchase';
+   await nav('/app/preferences','Settings');
+   await fill(savedRulePanel+' > form input[name=name]','Fictional rule');
+   await fill(savedRulePanel+' > form input[name=needle]','literal.*');
+   await fill(savedRulePanel+' > form select[name=categoryId]',{text:'Smoke expense'});
+   await button('Add rule',savedRulePanel+' > form button');
+   await check(s=>document.querySelector(s+' article legend')?.innerText==='Edit Fictional rule','created visible rule',savedRulePanel);
+   await fill(savedRulePanel+' article input[name=name]','Fictional renamed rule');
+   await button('Save rule',savedRulePanel+' article button');
+   await check(s=>document.querySelector(s+' article legend')?.innerText==='Edit Fictional renamed rule','renamed visible rule',savedRulePanel);
+   const savedRuleRow=await evaluate(async()=>{
+    const savedRuleResponse=await fetch('/api/v1/category-rules');
+    return (await savedRuleResponse.json()).items.find(item=>item.name==='Fictional renamed rule');
+   });
+   assert.ok(savedRuleRow?.id);
+   await evaluate(()=>{
+    const savedRuleFetch=window.fetch.bind(window);
+    window.savedRulePosts=0;
+    window.fetch=(resource,options)=>{
+     if(resource==='/api/v1/transactions'&&options?.method==='POST') window.savedRulePosts++;
+     return savedRuleFetch(resource,options);
+    };
+   });
+   await button('New transaction','.sidebar-add');
+   await fill('dialog[open] textarea[name=notes]',savedRuleNote);
+   await check(()=>[...document.querySelectorAll('dialog[open] button')].some(node=>node.getClientRects().length
+    &&node.innerText.includes('Use suggested category: Smoke expense')),'visible literal category suggestion');
+   assert.equal(await evaluate(()=>document.querySelector('dialog[open] select[name=categoryId]').value),'');
+   await button('Use suggested category: Smoke expense','dialog[open] button');
+   assert.equal(await evaluate(()=>document.querySelector('dialog[open] select[name=categoryId]').value),savedRuleRow.categoryId);
+   assert.equal(await evaluate(()=>window.savedRulePosts),0);
+   await click('dialog[open] .type-picker label','Transfer');
+   await check(()=>document.querySelector('dialog[open] select[name=destinationId]')!==null
+    &&![...document.querySelectorAll('dialog[open] button')].some(node=>node.innerText.includes('Use suggested category')),
+    'transfer does not offer a category suggestion');
+   await click('dialog [aria-label="Close dialog"]');
+   await noDialog();
+   assert.deepEqual(await evaluate(async note=>{
+    const savedRuleResponse=await fetch('/api/v1/transactions?search='+encodeURIComponent(note));
+    return [window.savedRulePosts,savedRuleResponse.status,(await savedRuleResponse.json()).items.length];
+   },savedRuleNote),[0,200,0]);
+   pass('category rule requires explicit draft acceptance and cancel sends no posting');
+   return savedRuleRow.id;
+  })();
   await storage();
   await signOut();
 
@@ -1006,6 +1053,22 @@ try {
    },savedFilterOwnerPresetId),[200,[],404]);
    pass('second owner cannot list or apply the first owner’s saved filters');
   }
+  {
+   current='M3 second owner category rule isolation';
+   await nav('/app/preferences','Settings');
+   const savedRulePanel='section[aria-label="Category suggestion rules"]';
+   await check(s=>document.querySelector(s+' > form')?.getClientRects().length>0,'second owner rule settings loaded',savedRulePanel);
+   assert.equal(await evaluate(s=>document.querySelectorAll(s+' article').length,savedRulePanel),0);
+   assert.deepEqual(await evaluate(async savedRuleId=>{
+    const savedRuleMe=await (await fetch('/api/v1/auth/me')).json();
+    const savedRuleList=await fetch('/api/v1/category-rules');
+    const savedRuleChange=await fetch('/api/v1/category-rules/'+savedRuleId,{method:'PATCH',
+     headers:{'Content-Type':'application/json','X-CSRF-Token':savedRuleMe.csrfToken,'Idempotency-Key':crypto.randomUUID()},
+     body:JSON.stringify({action:'remove',version:2,confirm:true})});
+    return [savedRuleList.status,(await savedRuleList.json()).items,savedRuleChange.status];
+   },savedRuleOwnerId),[200,[],404]);
+   pass('second owner cannot list or remove the first owner’s category rule');
+  }
   await signOut();
   pass('category report, signed reconciliation, and second-owner isolation');
  } else if(input.stage==='restart'){
@@ -1052,6 +1115,16 @@ try {
    });
    assert.deepEqual(savedFilterDefault,[false,404,true]);
    pass('saved history filters are off in the default restart stage');
+  }
+  {
+   const savedRuleDisabled=await evaluate(async()=>{
+    const savedRuleIdentity=await (await fetch('/api/v1/auth/me')).json();
+    const savedRuleRoute=await fetch('/api/v1/category-rules');
+    return [Boolean(savedRuleIdentity.features?.categoryRules),savedRuleRoute.status,
+     document.querySelector('section[aria-label="Category suggestion rules"]')===null];
+   });
+   assert.deepEqual(savedRuleDisabled,[false,404,true]);
+   pass('category rules are off in the default restart stage');
   }
   await click('dialog [aria-label="Close dialog"]');
   await noDialog();

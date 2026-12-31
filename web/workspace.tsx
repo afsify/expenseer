@@ -23,6 +23,7 @@ import { RecurringReminders } from './m3/RecurringReminders.tsx';
 import { TransactionTemplates } from './m3/TransactionTemplates.tsx';
 import { ExpenseForecast } from './m3/ExpenseForecast.tsx';
 import { SavedHistoryFilters } from './m3/SavedHistoryFilters.tsx';
+import { CategoryRules } from './m3/CategoryRules.tsx';
 import { historyFilterParams } from '../shared/history-filter-form.ts';
 import type { HistoryFilterForm } from '../shared/history-filter-form.ts';
 import type { TemplateDraft } from '../shared/transaction-templates.ts';
@@ -313,7 +314,7 @@ function Operations({ signOut }: { signOut: () => void }) {
   </main>;
 }
 
-type WorkspaceIdentity = Identity & { features?: { reconciliation?: boolean; personalCsv?: boolean; labels?: boolean; budgets?: boolean; goals?: boolean; plannedPayments?: boolean; recurringReminders?: boolean; transactionTemplates?: boolean; expenseForecast?: boolean; savedHistoryFilters?: boolean } };
+type WorkspaceIdentity = Identity & { features?: { reconciliation?: boolean; personalCsv?: boolean; labels?: boolean; budgets?: boolean; goals?: boolean; plannedPayments?: boolean; recurringReminders?: boolean; transactionTemplates?: boolean; expenseForecast?: boolean; savedHistoryFilters?: boolean; categoryRules?: boolean } };
 
 export function Workspace({ enableCsvImport = false, enableCategoryReports = false, enableReconciliation = false }: {
   enableCsvImport?: boolean; enableCategoryReports?: boolean; enableReconciliation?: boolean;
@@ -485,6 +486,8 @@ export function Workspace({ enableCsvImport = false, enableCategoryReports = fal
       {active === '/app/preferences' && <Preferences identity={identity} update={showArchivedAccounts =>
         setAuth(current => current && current.posting === posting
           ? { ...current, identity: { ...current.identity, showArchivedAccounts } } : current)} signOut={() => void signOut()} />}
+      {active === '/app/preferences' && identity.features?.categoryRules === true &&
+        <CategoryRules key={identity.csrfToken} csrf={identity.csrfToken} revision={revision} />}
       {active === '/app/preferences' && identity.features?.personalCsv === true &&
         <PersonalCsvDownload key={identity.csrfToken} />}
     </main>
@@ -492,7 +495,7 @@ export function Workspace({ enableCsvImport = false, enableCategoryReports = fal
       {modalAttempts.length > 0 && <PostingRetries attempts={modalAttempts} busy={busy} retry={retry} />}
       {selection.kind === 'add' && (modalAttempts.length > 0
         ? <button className="button primary" disabled={busy} onClick={() => select({ ...selection, separate: true })}>Start a separate transaction</button>
-        : <PostingForm draft={selection.draft} clone={selection.clone} onCancelClone={close} key={selection.draft?.id} submit={submitPosting} busy={busy} onCreateAccount={() => select({ kind: 'account-form', title: 'Add account' })} />)}
+        : <PostingForm enableCategoryRules={identity.features?.categoryRules === true} draft={selection.draft} clone={selection.clone} onCancelClone={close} key={selection.draft?.id} submit={submitPosting} busy={busy} onCreateAccount={() => select({ kind: 'account-form', title: 'Add account' })} />)}
       {selection.kind === 'account-form' && <AccountForm identity={identity} account={selection.account} done={saved} />}
       {selection.kind === 'category' && <CategoryForm identity={identity} category={selection.category} done={saved} />}
       {selection.kind === 'account' && <AccountDetail id={selection.id} identity={identity} select={select} changed={changed} />}

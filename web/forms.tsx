@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import { CategorySuggestion } from './m3/CategorySuggestion.tsx';
 import type { FormEvent, ReactNode } from 'react';
 import { accountKinds, transactionKinds } from '../shared/contracts.ts';
 import type { Account, Category, Identity, Transaction, TransactionInput, TransactionKind } from '../shared/contracts.ts';
@@ -59,11 +60,13 @@ export function CategoryForm({ identity, category, done }: { identity: Identity;
 
 export type SubmitPosting = (request: PostingRequest) => Promise<string>;
 
-export function PostingForm({ item, draft, clone, submit, busy, onCreateAccount, onCancelClone }: {
+export function PostingForm({ item, draft, clone, submit, busy, onCreateAccount, onCancelClone, enableCategoryRules }: {
   item?: Transaction; draft?: TemplateDraft; clone?: CloneDraft; submit: SubmitPosting; busy: boolean;
-  onCreateAccount: () => void; onCancelClone?: () => void;
+  onCreateAccount: () => void; onCancelClone?: () => void; enableCategoryRules?: boolean;
 }) {
   const [kind, setKind] = useState<TransactionKind>(item?.kind ?? draft?.kind ?? clone?.kind ?? 'expense');
+  const [ruleNotes, setRuleNotes] = useState(item?.notes ?? draft?.notes ?? clone?.notes ?? '');
+  const categorySelect = useRef<HTMLSelectElement | null>(null);
   const accounts = useRequest<{ items: Account[] }>('/accounts');
   const categories = useRequest<{ items: Category[] }>('/categories');
   const [error, setError] = useState('');
@@ -113,14 +116,17 @@ export function PostingForm({ item, draft, clone, submit, busy, onCreateAccount,
       </select></label>
       {kind === 'transfer' ? <label>To account<select name="destinationId" defaultValue={item?.destinationId ?? ''} required>
         <option value="" disabled>Choose destination</option>{options}
-      </select></label> : <label>Category<select key={kind} name="categoryId" defaultValue={item?.categoryId ?? (draft?.kind === kind ? draft.categoryId : undefined) ?? (clone?.kind === kind ? clone.categoryId : undefined) ?? ''} required>
+      </select></label> : <label>Category<select ref={categorySelect} key={kind} name="categoryId" defaultValue={item?.categoryId ?? (draft?.kind === kind ? draft.categoryId : undefined) ?? (clone?.kind === kind ? clone.categoryId : undefined) ?? ''} required>
         <option value="" disabled>{categoryOptions.length ? 'Choose category' : 'No active categories'}</option>
         {categoryOptions.map(category => <option key={category.id} value={category.id}>{category.name}{category.archivedAt ? ' (archived)' : ''}</option>)}
       </select></label>}
     </div>
     <label>Date and time (IST)<input name="occurredAt" type="datetime-local" min={bounds.min} max={bounds.max}
       required defaultValue={existingDate ?? localDateTime()} /></label>
-    <label>Notes <small>(optional)</small><textarea name="notes" rows={2} maxLength={500} defaultValue={item?.notes ?? draft?.notes ?? clone?.notes} /></label>
+    <label>Notes <small>(optional)</small><textarea name="notes" rows={2} maxLength={500} defaultValue={item?.notes ?? draft?.notes ?? clone?.notes}
+      onChange={enableCategoryRules ? event => setRuleNotes(event.target.value) : undefined} /></label>
+    {enableCategoryRules && !item && kind !== 'transfer' && <CategorySuggestion notes={ruleNotes} kind={kind}
+      categories={categoryOptions} onAccept={id => { if (categorySelect.current) categorySelect.current.value = id; }} />}
     {kind === 'transfer' && eligible.length < 2 && <p className="local-notice">Add a second active account to record a transfer.</p>}
     {error && <p role="alert" className="error-message">{error}</p>}
     <button className="button primary" type="submit" disabled={busy || (kind === 'transfer' ? eligible.length < 2 : !categoryOptions.length)}>

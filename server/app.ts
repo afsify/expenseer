@@ -31,16 +31,17 @@ import { archiveTemplate, createTemplate, readTemplateDraft, readTemplates, temp
 import { forecastQuery, readExpenseForecast } from './m3/upcoming-expense-forecast.ts';
 import { changeSavedFilter, createSavedFilter, readSavedFilterForApply, readSavedFilters,
   savedFilterChange, savedFilterCreate } from './m3/saved-history-filters.ts';
+import { categoryRuleChange, categoryRuleInput, changeCategoryRule, createCategoryRule, readCategoryRules } from './m3/category-rules.ts';
 
 type Options = { pool: Pool; origin: string; localTest: boolean; staticDirectory?: string; hostedIngressToken?: string;
   enableCsvImport?: boolean; enableCategoryReports?: boolean; enableReconciliation?: boolean; enablePersonalCsv?: boolean;
-  enableLabels?: boolean; enableBudgets?: boolean; enableGoals?: boolean; enablePlannedPayments?: boolean; enableRecurringReminders?: boolean; enableTransactionTemplates?: boolean; enableExpenseForecast?: boolean; enableSavedHistoryFilters?: boolean };
+  enableLabels?: boolean; enableBudgets?: boolean; enableGoals?: boolean; enablePlannedPayments?: boolean; enableRecurringReminders?: boolean; enableTransactionTemplates?: boolean; enableExpenseForecast?: boolean; enableSavedHistoryFilters?: boolean; enableCategoryRules?: boolean };
 type State = { session?: Session; token?: string; scope?: Scope };
 type Res = Response<unknown, State>;
 const unsafe = (method: string) => !['GET', 'HEAD', 'OPTIONS'].includes(method);
 export function createApp({ pool, origin, localTest, staticDirectory, hostedIngressToken,
   enableCsvImport = false, enableCategoryReports = false, enableReconciliation = false, enablePersonalCsv = false,
-  enableLabels = false, enableBudgets = false, enableGoals = false, enablePlannedPayments = false, enableRecurringReminders = false, enableTransactionTemplates = false, enableExpenseForecast = false, enableSavedHistoryFilters = false }: Options) {
+  enableLabels = false, enableBudgets = false, enableGoals = false, enablePlannedPayments = false, enableRecurringReminders = false, enableTransactionTemplates = false, enableExpenseForecast = false, enableSavedHistoryFilters = false, enableCategoryRules = false }: Options) {
   const app = express();
   const api = express.Router();
   const auth = express.Router();
@@ -189,6 +190,7 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
       ...(!hosted && localTest && enableTransactionTemplates && workspaceId && !isAdmin && plan === 'free' ? { transactionTemplates: true } : {}),
       ...(forecastEnabled && workspaceId && !isAdmin && plan === 'free' ? { expenseForecast: true } : {}),
       ...(!hosted && localTest && enableSavedHistoryFilters && workspaceId && !isAdmin && plan === 'free' ? { savedHistoryFilters: true } : {}),
+      ...(!hosted && localTest && enableCategoryRules && workspaceId && !isAdmin && plan === 'free' ? { categoryRules: true } : {}),
     };
     res.json({ name, workspaceName, plan, showArchivedAccounts, csrfToken, isAdmin,
       currency: CURRENCY, locale: LOCALE, timeZone: TIME_ZONE,
@@ -468,6 +470,22 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
       const input = check(savedFilterChange, req.body);
       res.json(await command(req, res, 'saved-filter.change', { filterId, ...input },
         client => changeSavedFilter(client, scope(res), filterId, input)));
+    });
+  }
+  if (!hosted && localTest && enableCategoryRules) {
+    privateApi.get('/category-rules', async (_req, res: Res) => {
+      res.json(await readCategoryRules(pool, scope(res).workspaceId));
+    });
+    privateApi.post('/category-rules', async (req, res: Res) => {
+      const input = check(categoryRuleInput, req.body);
+      res.status(201).json(await command(req, res, 'category-rule.create', input,
+        client => createCategoryRule(client, scope(res).workspaceId, input)));
+    });
+    privateApi.patch('/category-rules/:id', async (req, res: Res) => {
+      const ruleId = id(req);
+      const input = check(categoryRuleChange, req.body);
+      res.json(await command(req, res, 'category-rule.change', { ruleId, ...input },
+        client => changeCategoryRule(client, scope(res).workspaceId, ruleId, input)));
     });
   }
   api.use(privateApi);
