@@ -19,7 +19,7 @@ if (['m2','split-clone','m4-accounts'].includes(input.stage) && (!/^smoke-[a-z0-
  throw new Error('M2 and split clone require a separate fictional owner');
 }
 if (['m4-accounts','m4-accounts-default'].includes(input.stage) &&
-    (process.env.CI!=='true'||process.env.GITHUB_ACTIONS!=='true'||process.env.GITHUB_REF!=='refs/heads/m4-foreign-account-ui-qualification'
+    (process.env.CI!=='true'||process.env.GITHUB_ACTIONS!=='true'||!['refs/heads/m4-foreign-account-ui-qualification','refs/heads/m4-foreign-transfer-ui-qualification'].includes(process.env.GITHUB_REF??'')
       ||process.env.GITHUB_REF_TYPE!=='branch')) throw new Error('M4 browser requires isolated CI branch');
 const mobile = input.stage === 'mobile';
 const size = mobile ? {width:390,height:844,mobile:true} : {width:1440,height:900,mobile:false};
@@ -197,6 +197,9 @@ try {
   current='M4 fictional account draft authentication';
   await open('/sign-in','Welcome back');
   assert.equal(await evaluate(async()=> (await fetch('/api/v1/fixture/foreign-account-drafts')).status),401);
+  if(process.env.GITHUB_REF==='refs/heads/m4-foreign-transfer-ui-qualification'){
+   assert.equal(await evaluate(async()=> (await fetch('/api/v1/fixture/foreign-transfer-drafts')).status),401);
+  }
   async function registerM4(email,password,name){
    await open('/register','Create your workspace');
    await fill('input[name=name]',name);
@@ -320,6 +323,113 @@ try {
   await storage();
   await signOut();
   pass('separate fictional owner list/detail isolation and exact whole-unit draft');
+  if(process.env.GITHUB_REF==='refs/heads/m4-foreign-transfer-ui-qualification'){
+   current='M4 paired fictional source and target selection';
+   await signIn(input.email,input.password);
+   await nav('/app/preferences','Settings');
+   await check(s=>document.querySelector(s)?.innerText.includes('12.345 QAC'),'first owner account before paired draft',panel);
+   await fill(panel+' input[name=draftName]','Fictional M4 transfer source');
+   await fill(panel+' select[name=draftCurrency]','QAA');
+   await fill(panel+' input[name=draftOpening]','100');
+   await button('Create fictional draft',panel+' button');
+   await check(s=>document.querySelector(s)?.innerText.includes('100 QAA'),'first owner second denomination',panel);
+   const sourceDraft=await evaluate(async()=> (await (await fetch('/api/v1/fixture/foreign-account-drafts')).json()).items
+     .find(row=>row.name==='Fictional M4 transfer source'));
+   assert.equal(sourceDraft.currencyCode,'QAA');
+   const pairPanel='section[aria-label="Fictional paired transfer drafts"]';
+   await check(s=>document.querySelector(s)?.innerText.includes('No fictional paired drafts yet.')
+     && document.querySelector(s)?.innerText.includes('Projected draft amount: 100 QAA')
+     && document.querySelector(s)?.innerText.includes('Projected draft amount: 12.345 QAC'),'initial separate projections',pairPanel);
+   assert.equal(await evaluate(async()=> (await (await fetch('/api/v1/auth/me')).json()).features?.foreignTransferDrafts),true);
+   await fill(pairPanel+' select[name=pairSource]',sourceDraft.id);
+   await fill(pairPanel+' select[name=pairTarget]',row.id);
+   await fill(pairPanel+' input[name=pairSourceAmount]','1');
+   await fill(pairPanel+' input[name=pairRate]','0.0005');
+   await evaluate(()=>{
+    const upstream=window.fetch.bind(window);
+    window.m4PairWrites=[];
+    let lose=true;
+    window.fetch=async(resource,options)=>{
+     const response=await upstream(resource,options);
+     if(resource==='/api/v1/fixture/foreign-transfer-drafts'&&options?.method==='POST'){
+      const result=await response.clone().json();
+      window.m4PairWrites.push({key:new Headers(options.headers).get('Idempotency-Key'),body:JSON.parse(options.body),status:response.status,result});
+      if(response.status===201&&lose){lose=false;throw new TypeError('Fictional pair response lost after commit');}
+     }
+     return response;
+    };
+   });
+   await button('Preview fictional pair',pairPanel+' button');
+   await check(s=>document.querySelector(s+' [aria-label="Fictional transfer quote"]')?.innerText.includes('Debit 1 QAA · Credit 0.001 QAC')
+     && document.querySelector(s)?.innerText.includes('Rounded once to the target minor unit.'),'explicit rounded target preview',pairPanel);
+   assert.equal(await evaluate(s=>[...document.querySelectorAll(s+' button')].find(e=>e.textContent==='Save fictional pair')?.disabled,pairPanel),true);
+   await fill(pairPanel+' input[name=pairRate]','0.0015');
+   await check(s=>!document.querySelector(s+' [aria-label="Fictional transfer quote"]'),'changing rate invalidates old confirmation',pairPanel);
+   await fill(pairPanel+' input[name=pairRate]','0.0005');
+   await button('Preview fictional pair',pairPanel+' button');
+   await check(s=>document.querySelector(s+' [aria-label="Fictional transfer quote"]')?.innerText.includes('Credit 0.001 QAC'),'new quote confirmation',pairPanel);
+   assert.equal(await evaluate(()=>window.m4PairWrites.length),0);
+   await click(pairPanel+' input[name=confirmPair]');
+   current='M4 paired draft committed-response loss and exact retry';
+   await button('Save fictional pair',pairPanel+' button');
+   await check(s=>document.querySelector(s+' [role=alert]')?.innerText.includes('Retry the original request'),'pair lost response and retry shown',pairPanel);
+   assert.equal(await evaluate(s=>document.querySelector(s+' input[name=pairRate]')?.matches(':disabled'),pairPanel),true);
+   await button('Retry original fictional pair',pairPanel+' button');
+   await check(s=>document.querySelector(s)?.innerText.includes('Fictional transfer draft saved.')
+     && document.querySelector(s)?.innerText.includes('Projected draft amount: 99 QAA')
+     && document.querySelector(s)?.innerText.includes('Projected draft amount: 12.346 QAC'),'pair replay and exact separate projections',pairPanel);
+   const pairWrites=await evaluate(()=>window.m4PairWrites);
+   assert.equal(pairWrites.length,2);
+   assert.deepEqual(pairWrites[0],pairWrites[1]);
+   const saved=pairWrites[0].result;
+   assert.deepEqual(saved,{id:pairWrites[0].key,sourceId:sourceDraft.id,targetId:row.id,sourceCurrency:'QAA',targetCurrency:'QAC',
+    sourceDigits:0,targetDigits:3,debitMinor:'-1',creditMinor:'1',rateTargetMajorPerSourceMajor:'0.0005',rounded:true,draftOnly:true});
+   const overview=await evaluate(async()=> (await (await fetch('/api/v1/fixture/foreign-transfer-drafts')).json()));
+   assert.deepEqual(overview.items,[saved]);
+   assert.deepEqual(overview.projections,[
+    {id:sourceDraft.id,currencyCode:'QAA',minorDigits:0,openingMinor:'100',projectedMinor:'99',draftOnly:true},
+    {id:row.id,currencyCode:'QAC',minorDigits:3,openingMinor:'12345',projectedMinor:'12346',draftOnly:true},
+   ]);
+   assert.deepEqual(await evaluate(id=>fetch('/api/v1/fixture/foreign-transfer-drafts/'+id).then(r=>r.json()),saved.id),saved);
+   const pairDenied=await evaluate(async(write)=>{
+    const path='/api/v1/fixture/foreign-transfer-drafts';
+    const me=await (await fetch('/api/v1/auth/me')).json();
+    const headers={'Content-Type':'application/json','X-CSRF-Token':me.csrfToken,'Idempotency-Key':write.key};
+    const retry=await fetch(path,{method:'POST',headers,body:JSON.stringify({...write.body,rateTargetMajorPerSourceMajor:'0.0015',confirmedTargetAmount:'0.002'})});
+    const mismatch=await fetch(path,{method:'POST',headers:{...headers,'Idempotency-Key':crypto.randomUUID()},body:JSON.stringify({...write.body,confirmedTargetAmount:'0.002'})});
+    const noCsrf=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':crypto.randomUUID()},body:JSON.stringify(write.body)});
+    const forged=await fetch(path,{method:'POST',headers:{...headers,'Idempotency-Key':crypto.randomUUID()},body:JSON.stringify({...write.body,workspaceId:crypto.randomUUID()})});
+    return [retry.status,(await retry.json()).error.code,mismatch.status,(await mismatch.json()).error.code,noCsrf.status,forged.status];
+   },pairWrites[0]);
+   assert.deepEqual(pairDenied,[409,'idempotency_mismatch',400,'invalid_fx_quote',403,400]);
+   assert.deepEqual(await ordinarySnapshot(),ordinary);
+   await storage();
+   pass('fictional confirmed target rounding, immutable pair exact-key retry once, forged scope/CSRF/target mismatch denied, separate projections and unchanged INR ledger/CSV');
+   current='M4 paired draft second owner denial';
+   await signOut();
+   await signIn(input.otherEmail,input.otherPassword);
+   await nav('/app/preferences','Settings');
+   await check(s=>document.querySelector(s)?.innerText.includes('No fictional paired drafts yet.'),'second owner no paired drafts',pairPanel);
+   assert.deepEqual(await evaluate(async(write)=>{
+    const me=await (await fetch('/api/v1/auth/me')).json();
+    const list=await fetch('/api/v1/fixture/foreign-transfer-drafts');
+    const detail=await fetch('/api/v1/fixture/foreign-transfer-drafts/'+write.key);
+    const foreign=await fetch('/api/v1/fixture/foreign-transfer-drafts',{method:'POST',
+     headers:{'Content-Type':'application/json','X-CSRF-Token':me.csrfToken,'Idempotency-Key':crypto.randomUUID()},
+     body:JSON.stringify(write.body)});
+    const result=await list.json();
+    return [list.status,result.items,result.projections.some(row=>[write.body.sourceId,write.body.targetId].includes(row.id)),detail.status,foreign.status];
+   },pairWrites[0]),[200,[],false,404,404]);
+   await signOut();
+   await signIn(input.email,input.password);
+   await nav('/app/preferences','Settings');
+   await check(s=>document.querySelector(s)?.innerText.includes('Projected draft amount: 99 QAA')
+     && document.querySelector(s)?.innerText.includes('Projected draft amount: 12.346 QAC'),'paired history restored after sign-in',pairPanel);
+   assert.deepEqual(await evaluate(async()=> (await (await fetch('/api/v1/fixture/foreign-transfer-drafts')).json())),overview);
+   await storage();
+   await signOut();
+   pass('second fictional owner cannot list/read/post first owner pair; saved history and projections restored');
+  }
  } else if(input.stage==='m4-accounts-default'){
   current='M4 ordinary restart gate';
   await signIn(input.email,input.password);
@@ -336,6 +446,21 @@ try {
   await storage();
   await signOut();
   pass('ordinary restart exposes no fictional account capability, route or UI despite retained fixture records');
+  // The paired gate is absent too even when its disposable tables persist.
+  await signIn(input.email,input.password);
+  await nav('/app/preferences','Settings');
+  assert.deepEqual(await evaluate(async()=>{
+   const me=await (await fetch('/api/v1/auth/me')).json();
+   const read=await fetch('/api/v1/fixture/foreign-transfer-drafts');
+   const write=await fetch('/api/v1/fixture/foreign-transfer-drafts',{method:'POST',
+    headers:{'Content-Type':'application/json','X-CSRF-Token':me.csrfToken,'Idempotency-Key':crypto.randomUUID()},
+    body:JSON.stringify({sourceId:crypto.randomUUID(),targetId:crypto.randomUUID(),sourceAmount:'1',confirmedTargetAmount:'1',rateTargetMajorPerSourceMajor:'1'})});
+   return [Boolean(me.features?.foreignTransferDrafts),read.status,write.status,
+    document.querySelector('section[aria-label="Fictional paired transfer drafts"]')===null];
+  }),[false,404,404,true]);
+  await storage();
+  await signOut();
+  pass('ordinary restart exposes no fictional paired transfer capability, route or UI');
  } else if(input.stage==='m2'){
   current='M2 account and duplicate preview';
   await signIn(input.email,input.password);

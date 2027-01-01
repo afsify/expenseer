@@ -5,6 +5,7 @@ import { parseQuoteAmount } from '../../shared/m4/manual-fx.ts';
 import type { QuoteMinorDigits } from '../../shared/m4/manual-fx.ts';
 import { useRequest, useSubmission } from '../api.ts';
 import { accountLabels, Status } from '../widgets.tsx';
+import { ForeignTransferDrafts } from './ForeignTransferDrafts.tsx';
 
 type Currency = { code: string; minorDigits: QuoteMinorDigits };
 type Draft = { id: string; name: string; kind: AccountKind; currencyCode: string;
@@ -12,9 +13,10 @@ type Draft = { id: string; name: string; kind: AccountKind; currencyCode: string
 type DraftList = { draftOnly: true; currencies: Currency[]; items: Draft[] };
 
 const path = '/fixture/foreign-account-drafts';
-export function ForeignAccountDrafts({ csrf }: { csrf: string }) {
+export function ForeignAccountDrafts({ csrf, enableTransfers = false }: { csrf: string; enableTransfers?: boolean }) {
   const request = useRequest<DraftList>(path);
   const submission = useSubmission(csrf);
+  const [accountRevision, setAccountRevision] = useState(0);
   const [name, setName] = useState('');
   const [kind, setKind] = useState<AccountKind>('cash');
   const [currencyCode, setCurrencyCode] = useState('');
@@ -37,10 +39,11 @@ export function ForeignAccountDrafts({ csrf }: { csrf: string }) {
       setOpeningAmount('');
       setMessage('Fictional account draft created.');
       request.retry();
+      setAccountRevision(value => value + 1);
     });
   }
 
-  return <section className="panel field-stack" aria-label="Fictional currency account drafts">
+  return <><section className="panel field-stack" aria-label="Fictional currency account drafts">
     <div><h2>Fictional currency account drafts</h2><p>Rehearsal only. These are invented Qxx currency units, not real accounts,
       money, transfers or balances. The INR ledger and exports are unchanged.</p></div>
     {!data ? <Status error={request.error || (request.data ? 'Unexpected draft capability response.' : undefined)} retry={request.retry} /> : <>
@@ -72,5 +75,7 @@ export function ForeignAccountDrafts({ csrf }: { csrf: string }) {
       {submission.error && <p role="alert" className="error-message">{submission.error} If the request was interrupted, retry the unchanged draft or refresh the list before creating another.</p>}
     </>}
     {message && <p role="status">{message}</p>}
-  </section>;
+  </section>
+    {enableTransfers && <ForeignTransferDrafts csrf={csrf} accounts={data?.items ?? []} accountRevision={accountRevision} />}
+  </>;
 }

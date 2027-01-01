@@ -16,6 +16,7 @@ const requestInput = z.strictObject({
   sourceAmount: z.string().max(22), confirmedTargetAmount: z.string().max(22),
   rateTargetMajorPerSourceMajor: z.string().max(22),
 });
+export const foreignTransferDraftBody = requestInput.omit({ id: true });
 type Unit = { id: string; currencyCode: string; minorDigits: QuoteMinorDigits };
 type TransferRow = {
   id: string; sourceId: string; targetId: string; sourceCurrency: string; targetCurrency: string;
@@ -31,7 +32,7 @@ const receipt = (row: TransferRow) => ({ ...row, draftOnly: true as const });
 
 function requirePairFixture() {
   requireFixtureProcess();
-  if (process.env.GITHUB_REF !== 'refs/heads/m4-foreign-transfer-qualification'
+  if (!['refs/heads/m4-foreign-transfer-qualification', 'refs/heads/m4-foreign-transfer-ui-qualification'].includes(process.env.GITHUB_REF ?? '')
       || process.env.EXPENSEER_CI_M4_FOREIGN_TRANSFERS !== '1') {
     throw new Error('Foreign transfer draft rehearsal is unavailable.');
   }
@@ -51,6 +52,21 @@ export function foreignTransferDrafts(pool: Pool) {
       await requireOwner(client, scope);
       return execute(client, scope);
     }, readOnly);
+  }
+  async function readProjection(client: PoolClient, scope: Scope) {
+    // Sum only legs of exactly one account and denomination, never a currency-mixed total.
+    const { rows } = await client.query<ProjectionRow>(`SELECT a.id, a.currency_code AS "currencyCode",
+      a.minor_digits AS "minorDigits", a.opening_minor::text AS "openingMinor",
+      (a.opening_minor + COALESCE(SUM(l.signed_minor),0))::text AS "projectedMinor"
+      FROM expenseer_m4_fixture.foreign_account_drafts a
+      LEFT JOIN expenseer_m4_fixture.foreign_transfer_draft_legs l ON l.workspace_id=a.workspace_id
+        AND l.owner_user_id=a.owner_user_id AND l.account_id=a.id
+        AND l.currency_code=a.currency_code AND l.minor_digits=a.minor_digits
+      WHERE a.workspace_id=$1 AND a.owner_user_id=$2
+      GROUP BY a.workspace_id, a.id ORDER BY a.currency_code, a.id LIMIT 101`, [scope.workspaceId, scope.userId]);
+    if (rows.length > 100) throw new HttpError(422, 'draft_bound_exceeded', 'No partial projection was returned.');
+    return rows.map(row => ({ ...row, draftOnly: true as const }));
+
   }
   return {
     record(raw: Scope, input: unknown) {
@@ -115,19 +131,15 @@ export function foreignTransferDrafts(pool: Pool) {
       });
     },
     project(raw: Scope) {
+      return scoped(raw, true, readProjection);
+    },
+    overview(raw: Scope) {
       return scoped(raw, true, async (client, scope) => {
-        // Sum only legs of exactly one account and denomination, never a currency-mixed total.
-        const { rows } = await client.query<ProjectionRow>(`SELECT a.id, a.currency_code AS "currencyCode",
-          a.minor_digits AS "minorDigits", a.opening_minor::text AS "openingMinor",
-          (a.opening_minor + COALESCE(SUM(l.signed_minor),0))::text AS "projectedMinor"
-          FROM expenseer_m4_fixture.foreign_account_drafts a
-          LEFT JOIN expenseer_m4_fixture.foreign_transfer_draft_legs l ON l.workspace_id=a.workspace_id
-            AND l.owner_user_id=a.owner_user_id AND l.account_id=a.id
-            AND l.currency_code=a.currency_code AND l.minor_digits=a.minor_digits
-          WHERE a.workspace_id=$1 AND a.owner_user_id=$2
-          GROUP BY a.workspace_id, a.id ORDER BY a.currency_code, a.id LIMIT 101`, [scope.workspaceId, scope.userId]);
-        if (rows.length > 100) throw new HttpError(422, 'draft_bound_exceeded', 'No partial projection was returned.');
-        return rows.map(row => ({ ...row, draftOnly: true as const }));
+        const { rows } = await client.query<TransferRow>(`SELECT ${fields}
+          FROM expenseer_m4_fixture.foreign_transfer_drafts WHERE workspace_id=$1 AND owner_user_id=$2 ORDER BY id LIMIT 101`,
+        [scope.workspaceId, scope.userId]);
+        if (rows.length > 100) throw new HttpError(422, 'draft_bound_exceeded', 'No partial transfer draft list was returned.');
+        return { draftOnly: true as const, items: rows.map(receipt), projections: await readProjection(client, scope) };
       });
     },
   };

@@ -24,7 +24,7 @@ const fields = 'id, name, kind, currency_code AS "currencyCode", minor_digits AS
 
 export function requireFixtureProcess() {
   if (process.env.CI !== 'true' || process.env.GITHUB_ACTIONS !== 'true'
-      || !['refs/heads/m4-foreign-account-draft-qualification', 'refs/heads/m4-foreign-transfer-qualification', 'refs/heads/m4-foreign-account-ui-qualification'].includes(process.env.GITHUB_REF ?? '')
+      || !['refs/heads/m4-foreign-account-draft-qualification', 'refs/heads/m4-foreign-transfer-qualification', 'refs/heads/m4-foreign-account-ui-qualification', 'refs/heads/m4-foreign-transfer-ui-qualification'].includes(process.env.GITHUB_REF ?? '')
       || process.env.GITHUB_REF_TYPE !== 'branch' || process.env.EXPENSEER_CI_M4_FOREIGN_DRAFTS !== '1'
       || process.platform !== 'linux' || process.getuid?.() === 0) {
     throw new Error('Foreign account draft rehearsal is unavailable.');

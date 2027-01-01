@@ -323,7 +323,7 @@ function Operations({ signOut }: { signOut: () => void }) {
   </main>;
 }
 
-type WorkspaceIdentity = Identity & { features?: { reconciliation?: boolean; personalCsv?: boolean; personalXlsx?: boolean; foreignAccountDrafts?: boolean; labels?: boolean; budgets?: boolean; goals?: boolean; plannedPayments?: boolean; recurringReminders?: boolean; transactionTemplates?: boolean; expenseForecast?: boolean; savedHistoryFilters?: boolean; categoryRules?: boolean; bulkExpenseCategory?: boolean; reportingExclusions?: boolean } };
+type WorkspaceIdentity = Identity & { features?: { reconciliation?: boolean; personalCsv?: boolean; personalXlsx?: boolean; foreignAccountDrafts?: boolean; foreignTransferDrafts?: boolean; labels?: boolean; budgets?: boolean; goals?: boolean; plannedPayments?: boolean; recurringReminders?: boolean; transactionTemplates?: boolean; expenseForecast?: boolean; savedHistoryFilters?: boolean; categoryRules?: boolean; bulkExpenseCategory?: boolean; reportingExclusions?: boolean } };
 
 export function Workspace({ enableCsvImport = false, enableCategoryReports = false, enableReconciliation = false }: {
   enableCsvImport?: boolean; enableCategoryReports?: boolean; enableReconciliation?: boolean;
@@ -526,7 +526,8 @@ export function Workspace({ enableCsvImport = false, enableCategoryReports = fal
       {active === '/app/preferences' && identity.features?.personalXlsx === true &&
         <PersonalXlsxDownload key={identity.csrfToken} />}
       {active === '/app/preferences' && identity.features?.foreignAccountDrafts === true &&
-        <ForeignAccountDrafts key={identity.csrfToken} csrf={identity.csrfToken} />}
+        <ForeignAccountDrafts key={identity.csrfToken} csrf={identity.csrfToken}
+          enableTransfers={identity.features?.foreignTransferDrafts === true} />}
     </main>
     {selection && <Modal key={selection.kind + ('id' in selection ? selection.id : '')} title={selection.title} onClose={close}>
       {modalAttempts.length > 0 && <PostingRetries attempts={modalAttempts} busy={busy} retry={retry} />}
