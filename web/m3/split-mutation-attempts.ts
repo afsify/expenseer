@@ -64,7 +64,9 @@ export function createSplitAttempts(csrf: string, send: Send) {
     },
     async retry(): Promise<Outcome> {
       if (!active || snapshot.busyId || !snapshot.unresolved) return { kind: 'ignored' };
-      return run(snapshot.unresolved, true);
+      // Retry only the original command fields; display diagnostics are not part of the request.
+      const { id, key, method, body } = snapshot.unresolved;
+      return method === 'PUT' ? run({ id, key, method, body }, true) : run({ id, key, method, body }, true);
     },
     dispose() {
       active = false;
