@@ -48,15 +48,17 @@ import { foreignCurrencyTransferRecords, foreignCurrencyTransferBody, foreignCur
 
 import { manualDebtFixture, manualDebtOpeningBody, manualDebtRepaymentBody } from './m4/manual-debt-fixture.ts';
 
+import { manualInvestmentFixture, manualInvestmentHoldingBody, manualInvestmentValuationBody, manualInvestmentAsOfQuery } from './m4/manual-investment-fixture.ts';
+
 type Options = { pool: Pool; origin: string; localTest: boolean; staticDirectory?: string; hostedIngressToken?: string;
   enableCsvImport?: boolean; enableCategoryReports?: boolean; enableReconciliation?: boolean; enablePersonalCsv?: boolean;
-  enableLabels?: boolean; enableBudgets?: boolean; enableGoals?: boolean; enablePlannedPayments?: boolean; enableRecurringReminders?: boolean; enableTransactionTemplates?: boolean; enableExpenseForecast?: boolean; enableSavedHistoryFilters?: boolean; enableCategoryRules?: boolean; enableBulkExpenseCategory?: boolean; enableReportingExclusions?: boolean; expenseSplitFixture?: 'synthetic-only'; foreignAccountDraftFixture?: 'synthetic-only'; foreignTransferDraftFixture?: 'synthetic-only'; realCurrencyReleaseFixture?: 'synthetic-only'; realCurrencyTransferReleaseFixture?: 'synthetic-only'; manualDebtFixtureMode?: 'synthetic-only' };
+  enableLabels?: boolean; enableBudgets?: boolean; enableGoals?: boolean; enablePlannedPayments?: boolean; enableRecurringReminders?: boolean; enableTransactionTemplates?: boolean; enableExpenseForecast?: boolean; enableSavedHistoryFilters?: boolean; enableCategoryRules?: boolean; enableBulkExpenseCategory?: boolean; enableReportingExclusions?: boolean; expenseSplitFixture?: 'synthetic-only'; foreignAccountDraftFixture?: 'synthetic-only'; foreignTransferDraftFixture?: 'synthetic-only'; realCurrencyReleaseFixture?: 'synthetic-only'; realCurrencyTransferReleaseFixture?: 'synthetic-only'; manualDebtFixtureMode?: 'synthetic-only'; manualInvestmentFixtureMode?: 'synthetic-only' };
 type State = { session?: Session; token?: string; scope?: Scope };
 type Res = Response<unknown, State>;
 const unsafe = (method: string) => !['GET', 'HEAD', 'OPTIONS'].includes(method);
 export function createApp({ pool, origin, localTest, staticDirectory, hostedIngressToken,
   enableCsvImport = false, enableCategoryReports = false, enableReconciliation = false, enablePersonalCsv = false,
-  enableLabels = false, enableBudgets = false, enableGoals = false, enablePlannedPayments = false, enableRecurringReminders = false, enableTransactionTemplates = false, enableExpenseForecast = false, enableSavedHistoryFilters = false, enableCategoryRules = false, enableBulkExpenseCategory = false, enableReportingExclusions = false, expenseSplitFixture, foreignAccountDraftFixture, foreignTransferDraftFixture, realCurrencyReleaseFixture, realCurrencyTransferReleaseFixture, manualDebtFixtureMode }: Options) {
+  enableLabels = false, enableBudgets = false, enableGoals = false, enablePlannedPayments = false, enableRecurringReminders = false, enableTransactionTemplates = false, enableExpenseForecast = false, enableSavedHistoryFilters = false, enableCategoryRules = false, enableBulkExpenseCategory = false, enableReportingExclusions = false, expenseSplitFixture, foreignAccountDraftFixture, foreignTransferDraftFixture, realCurrencyReleaseFixture, realCurrencyTransferReleaseFixture, manualDebtFixtureMode, manualInvestmentFixtureMode }: Options) {
   const app = express();
   const api = express.Router();
   const auth = express.Router();
@@ -105,6 +107,11 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
     && process.env.GITHUB_REF_TYPE==='branch' && ['refs/heads/m4-manual-debt-api-qualification','refs/heads/m4-manual-debt-ui-qualification'].includes(process.env.GITHUB_REF??'')
     && process.env.EXPENSEER_CI_M4_DEBT_FIXTURE==='1' && process.env.EXPENSEER_CI_M4_DEBT_API==='1'
     && process.platform==='linux' && process.getuid?.()!==0 ? manualDebtFixture(pool) : null;
+  const investmentFixture = !hosted && localTest===true && manualInvestmentFixtureMode==='synthetic-only'
+    && origin==='http://127.0.0.1:4173' && process.env.CI==='true' && process.env.GITHUB_ACTIONS==='true'
+    && process.env.GITHUB_REF_TYPE==='branch' && process.env.GITHUB_REF==='refs/heads/m4-manual-investment-api-qualification'
+    && process.env.EXPENSEER_CI_M4_INVESTMENT_FIXTURE==='1' && process.env.EXPENSEER_CI_M4_INVESTMENT_API==='1'
+    && process.platform==='linux' && process.getuid?.()!==0 ? manualInvestmentFixture(pool) : null;
   const forecastEnabled = !hosted && localTest && enableExpenseForecast && enablePlannedPayments && enableRecurringReminders;
   const cookieOptions = { httpOnly: true, sameSite: 'strict' as const, path: '/api/v1', secure: hosted };
   const apiRate = fixedWindow(300, 60_000);
@@ -243,7 +250,11 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
       && await realTransfers.available({ workspaceId, userId });
     const debtFixtureOwner = debtFixture && req.socket.remoteAddress==='127.0.0.1' && workspaceId && !isAdmin && plan==='free'
       ? await debtFixture.status({workspaceId,userId}) : null;
+    const investmentFixtureOwner=investmentFixture&&req.socket.remoteAddress==='127.0.0.1'&&workspaceId&&!isAdmin&&plan==='free'
+      ?await investmentFixture.status({workspaceId,userId}):null;
     const features = {
+      ...(investmentFixtureOwner?.available?{manualInvestmentFixture:true}:{}),
+      ...(investmentFixtureOwner?.hasRecords?{manualInvestmentFixtureRecords:true}:{}),
       ...(debtFixtureOwner ? {manualDebtFixture:true} : {}),
       ...(debtFixtureOwner?.hasRecords ? {manualDebtFixtureRecords:true} : {}),
       // The previous Settings UI speaks v2 only. The separate v3 marker is
@@ -254,8 +265,8 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
       ...(!hosted && enableReconciliation && workspaceId && !isAdmin && plan === 'free' ? { reconciliation: true } : {}),
       ...(m4Transfers && req.socket.remoteAddress === '127.0.0.1' && workspaceId && !isAdmin && plan === 'free' ? { foreignTransferDrafts: true } : {}),
       ...(m4Drafts && req.socket.remoteAddress === '127.0.0.1' && workspaceId && !isAdmin && plan === 'free' ? { foreignAccountDrafts: true } : {}),
-      ...(!hosted && enablePersonalCsv && workspaceId && !isAdmin && plan === 'free' && !realTransferOwner && !debtFixtureOwner?.hasRecords ? { personalCsv: true } : {}),
-      ...(protectFixtureSplits && req.socket.remoteAddress === '127.0.0.1' && workspaceId && !isAdmin && plan === 'free' && !realTransferOwner && !debtFixtureOwner?.hasRecords ? { personalXlsx: true } : {}),
+      ...(!hosted && enablePersonalCsv && workspaceId && !isAdmin && plan === 'free' && !realTransferOwner && !debtFixtureOwner?.hasRecords && !investmentFixtureOwner?.legacyUnavailable ? { personalCsv: true } : {}),
+      ...(protectFixtureSplits && req.socket.remoteAddress === '127.0.0.1' && workspaceId && !isAdmin && plan === 'free' && !realTransferOwner && !debtFixtureOwner?.hasRecords && !investmentFixtureOwner?.legacyUnavailable ? { personalXlsx: true } : {}),
       ...(!hosted && enableLabels && workspaceId && !isAdmin && plan === 'free' ? { labels: true } : {}),
       ...(!hosted && enableBudgets && workspaceId && !isAdmin && plan === 'free' ? { budgets: true } : {}),
       ...(!hosted && localTest && enableGoals && workspaceId && !isAdmin && plan === 'free' ? { goals: true } : {}),
@@ -307,6 +318,36 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
   function command<T>(req: Request, res: Res, operation: string, payload: unknown, execute: (client: PoolClient) => Promise<T>) {
     const key = check(schema.identifier, req.get('Idempotency-Key'));
     return runCommand(pool, { scope: scope(res), operation, key, payload }, execute);
+  }
+
+  if(investmentFixture){
+    const requireInvestmentRequest=(req:Request,asOf=false)=>{
+      if(req.socket.remoteAddress!=='127.0.0.1')throw new HttpError(404,'not_found','This API route is unavailable.');
+      if(!asOf&&Object.keys(req.query).length)throw new HttpError(400,'invalid_input','No manual investment fixture filters are supported.');
+    };
+    privateApi.get('/fixture/manual-investments',async(req,res:Res)=>{
+      requireInvestmentRequest(req);res.json(await investmentFixture.overview(scope(res)));
+    });
+    privateApi.get('/fixture/manual-investments/as-of',async(req,res:Res)=>{
+      requireInvestmentRequest(req,true);
+      const {asOf}=check(manualInvestmentAsOfQuery,req.query);
+      res.json(await investmentFixture.asOf(scope(res),asOf));
+    });
+    privateApi.post('/fixture/manual-investments',async(req,res:Res)=>{
+      requireInvestmentRequest(req);
+      const input=check(manualInvestmentHoldingBody,req.body),key=check(schema.identifier,req.get('Idempotency-Key'));
+      res.status(201).json(await investmentFixture.create(scope(res),{id:key,label:input.label,acquiredDate:input.acquiredDate,historicalCost:input.historicalCost}));
+    });
+    privateApi.post('/fixture/manual-investment-valuations',async(req,res:Res)=>{
+      requireInvestmentRequest(req);
+      const input=check(manualInvestmentValuationBody,req.body),key=check(schema.identifier,req.get('Idempotency-Key'));
+      res.status(201).json(await investmentFixture.recordValue(scope(res),{id:key,holdingId:input.holdingId,date:input.date,recordedValue:input.recordedValue}));
+    });
+    privateApi.get('/exports/manual-investment-fixture-v1.json',async(req,res:Res)=>{
+      requireInvestmentRequest(req);
+      const body=await investmentFixture.exportJson(scope(res));
+      res.set({'Content-Type':'application/json','Content-Disposition':'attachment; filename="expenseer-manual-investment-fixture-v1.json"'}).send(body);
+    });
   }
 
   if (debtFixture) {

@@ -13,6 +13,9 @@ const amount=z.string().max(17).refine(value=>{try{return !value.startsWith('-')
 const scopeInput=z.strictObject({workspaceId:id,userId:id});
 const holdingInput=z.strictObject({id,label:z.string().trim().min(1).max(80).refine(value=>[...value].every(c=>c.codePointAt(0)!>=32&&c.codePointAt(0)!==127)),acquiredDate:date,historicalCost:amount});
 const valuationInput=z.strictObject({id,holdingId:id,date,recordedValue:amount});
+export const manualInvestmentHoldingBody=holdingInput.omit({id:true}).extend({confirm:z.literal(true)});
+export const manualInvestmentValuationBody=valuationInput.omit({id:true}).extend({confirm:z.literal(true)});
+export const manualInvestmentAsOfQuery=z.strictObject({asOf:date});
 type Holding={id:string;label:string;acquiredDate:string;historicalCostPaise:string};
 type Valuation={id:string;holdingId:string;date:string;recordedValuePaise:string};
 const holdingFields='id,label,acquired_date::text AS "acquiredDate",historical_cost_paise::text AS "historicalCostPaise"';
@@ -20,7 +23,8 @@ const valuationFields='id,holding_id AS "holdingId",valuation_date::text AS date
 function unavailable():never{throw new HttpError(422,'investment_fixture_unavailable','A complete manual investment fixture snapshot is unavailable.');}
 function requireProcess(){
   if(process.env.CI!=='true'||process.env.GITHUB_ACTIONS!=='true'||process.env.GITHUB_REF_TYPE!=='branch'
-    ||process.env.GITHUB_REF!=='refs/heads/m4-manual-investment-storage-qualification'||process.env.EXPENSEER_CI_M4_INVESTMENT_FIXTURE!=='1'
+    ||!['refs/heads/m4-manual-investment-storage-qualification','refs/heads/m4-manual-investment-api-qualification'].includes(process.env.GITHUB_REF??'')
+    ||process.env.EXPENSEER_CI_M4_INVESTMENT_FIXTURE!=='1'
     ||process.platform!=='linux'||process.getuid?.()===0)throw new Error('Manual investment fixture unavailable.');
 }
 async function requireDatabase(client:PoolClient){
@@ -59,8 +63,9 @@ async function snapshot(client:PoolClient,scope:Scope){
   if(Buffer.byteLength(body,'utf8')>2*1024*1024)unavailable();
   return {document,body};
 }
-/** Disposable fixture only. No ordinary schema, HTTP, portfolio trades, live
- * valuation feed, ledger posting or combined net-worth claim. Writes share
+/** Disposable fixture only. No ordinary schema or HTTP access, portfolio trades, live
+ * valuation feed, ledger posting or combined net-worth claim. Only the explicit
+ * synthetic rehearsal HTTP route may access these records. Writes share
  * the workspace lock with FX and the debt fixture; mixed standalone domains
  * are rejected before any record is admitted or complete artifact generated. */
 export function manualInvestmentFixture(pool:Pool){
@@ -82,6 +87,20 @@ export function manualInvestmentFixture(pool:Pool){
     },readOnly);
   }
   return {
+    async status(raw:Scope){
+      try{return await scoped(raw,true,async(client,scope)=>{
+        try{
+          await requireNoManualDebtFixture(client,scope.workspaceId);
+          await requireNoForeignCurrencyRecords(client,scope.workspaceId);
+        }catch(error){if(error instanceof HttpError&&['debt_export_required','currency_export_required'].includes(error.code))
+          return {available:false,hasRecords:false,legacyUnavailable:true};throw error;}
+        const {rows}=await client.query<{records:boolean}>(`SELECT EXISTS(SELECT 1 FROM expenseer_investment_fixture.holdings WHERE workspace_id=$1)
+          OR EXISTS(SELECT 1 FROM expenseer_investment_fixture.valuations WHERE workspace_id=$1) AS records`,[scope.workspaceId]);
+        if(rows.length!==1||typeof rows[0].records!=='boolean')unavailable();
+        return {available:true,hasRecords:rows[0].records,legacyUnavailable:rows[0].records};
+      });}catch(error){if(error instanceof HttpError&&error.status===404)return null;throw error;}
+    },
+    overview(raw:Scope){return scoped(raw,true,async(client,scope)=>(await snapshot(client,scope)).document);},
     create(raw:Scope,input:unknown){
       const item=check(holdingInput,input),cost=parseRupees(item.historicalCost).toString();
       return scoped(raw,false,async(client,scope)=>{
