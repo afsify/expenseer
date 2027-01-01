@@ -13,7 +13,7 @@ import type { Scope } from '../server/model.ts';
 test('manual investment fixture API requires readiness, authenticated owner and exact confirmation', async () => {
   assert.equal(process.env.CI, 'true');
   assert.equal(process.env.GITHUB_ACTIONS, 'true');
-  assert.equal(process.env.GITHUB_REF,'refs/heads/m4-manual-investment-api-qualification');
+  assert.ok(['refs/heads/m4-manual-investment-api-qualification','refs/heads/m4-manual-investment-ui-qualification'].includes(process.env.GITHUB_REF??''));
   assert.equal(process.env.GITHUB_REF_TYPE, 'branch');
   assert.equal(process.env.EXPENSEER_CI_M4_INVESTMENT_FIXTURE,'1');
   assert.equal(process.env.EXPENSEER_CI_M4_INVESTMENT_API,'1');

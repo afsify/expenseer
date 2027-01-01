@@ -1,0 +1,212 @@
+# Disposable synthetic manual investment Settings UI and HTTP qualification only.
+name: Expenseer M4 manual investment fixture Settings UI
+on:
+  push:
+    branches:
+      - m4-manual-investment-ui-qualification
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    if: github.ref_type == 'branch' && github.ref_name == 'm4-manual-investment-ui-qualification'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.23.5'
+      - name: Verify exact isolated source and check types and lint
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(node --version)" = v22.23.5
+          test "$(id -u)" -ne 0
+          test ! -e .env && test ! -L .env
+          printf '%s  %s\n' '067006ffbd307e1c1d99ef2396e89b11658ec2c550731471d0220b3f17ecd571' ci/m4-manual-investment-browser-start.ts | sha256sum --check --status
+          printf '%s  %s\n' '8921c16d2df54c4be699bb80a1f5345eb738a369902676039f2604ec959c27b2' ci/m4-manual-investment-browser.mjs | sha256sum --check --status
+          printf '%s  %s\n' '17b46e959c95056fc7b02666055b94adbc7874fcfe19e34cb2758a17c5d7d059' server/app.ts | sha256sum --check --status
+          printf '%s  %s\n' '9516f50b160c4bbf4969d0f6d39bfdb13066a18c1f91b4d119d4cce8326d0698' server/m4/manual-investment-fixture.ts | sha256sum --check --status
+          printf '%s  %s\n' '5caf83aa854adcd4ceb20257fa86258a140221840b2fd589699bd17a4c008bbf' tests/m4-manual-investment-api-postgres.test.ts | sha256sum --check --status
+          printf '%s  %s\n' '43ed1a7d62a0d96c71be23149f017bf5e2960dfdea71308575fe963977003ab2' web/workspace.tsx | sha256sum --check --status
+          printf '%s  %s\n' 'ef709962a213fb8141cf77ec50259a20e26aca5ce9745a3100fdef90e7616a34' web/m4/ManualInvestmentFixture.tsx | sha256sum --check --status
+          test "$(git hash-object server/config.ts)" = 687f24c4558545e649bc28fea1ff4818ce1e352d
+          test "$(git hash-object server/start.ts)" = ea90a00ec6a1d7e5fb8712e247e1a5aebcee1ab8
+          test "$(git hash-object server/m2/personal-export.ts)" = af288a38180d9febc8de86ca105370c4259649bd
+          test "$(git hash-object server/m3/personal-xlsx.ts)" = b01b7fda74e501607423669eb00efaddc9497cb4
+          test "$(git hash-object server/m4/currency-export-guard.ts)" = 0b2bf6cd6d21fa52ccd7d26c9d95b9edee5ed3a4
+          test "$(git hash-object server/m4/personal-currency-export.ts)" = 2b36ad892f676229ce1d8b566f46fe8e0f8c83ce
+          test "$(git hash-object server/m4/manual-debt-fixture.sql)" = 5707048b88621730f2324c5151f4f5d8d6b40221
+          test "$(git hash-object server/m4/manual-debt-fixture.ts)" = 0ea35ac7aedfe8ed46e9b8b45a92d823e0337670
+          test "$(git hash-object server/m4/manual-investment-fixture.sql)" = 5854bb307bf0dd1b49ffef27c27f992a678edea7
+          test "$(git hash-object server/m4/release/013_foreign_currency_accounts.up.sql)" = 66d4fcb23b817b8b0514c5e14842e7810f1ac837
+          test "$(git hash-object shared/m4/manual-investments.ts)" = 822175b8037edf99ba219759214eb1923e0658ec
+          test "$(git hash-object tests/m4-manual-investments.test.ts)" = 1d7ad499890feee17e0c8636e4222c606127b4e2
+          test "$(git hash-object web/m4/ManualDebtFixture.tsx)" = fd6002396d499dfb1ae4369caa096dab33f308cf
+          test "$(git hash-object web/m4/RealCurrencyTransfers.tsx)" = 5812c18d613508e2b192eaa2c65739a5fdce7fe9
+          test "$(git hash-object web/m4/RealCurrencyAccounts.tsx)" = 745c0a86247a9e1a6f1972e003ddb5d93d85f5c3
+          test -x "$(realpath "$(command -v google-chrome)")"
+          npm ci --no-audit --no-fund
+          npm test
+          npm run lint
+          npm run build
+          node --experimental-test-isolation=none --test tests/m4-manual-investments.test.ts tests/m4-manual-debt.test.ts tests/m4-manual-fx.test.ts tests/money.test.ts
+          node --experimental-test-isolation=none --test tests/m2-personal-export.test.ts tests/m3-personal-xlsx.test.ts tests/m2-reconciliation-api.test.ts tests/m3-expense-category-split-routes.test.ts tests/preview-gateway.test.ts tests/preview-provisioning.test.ts
+      - name: Build verified PostgreSQL 17.12 in runner scratch space
+        id: pg_build
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential bison flex libreadline-dev zlib1g-dev libicu-dev libssl-dev pkg-config
+          pgroot=$(mktemp -d "$RUNNER_TEMP/expenseer-pg17.XXXXXXXX")
+          keep=0
+          cleanup_build() {
+            rc=$?
+            trap - EXIT
+            [[ "$pgroot" == "$RUNNER_TEMP"/expenseer-pg17.* && -d "$pgroot" && ! -L "$pgroot" ]] || exit 1
+            if (( keep )); then
+              rm -rf -- "$pgroot/postgresql-17.12" "$pgroot/postgresql-17.12.tar.bz2"
+            else
+              rm -rf -- "$pgroot"
+            fi
+            exit "$rc"
+          }
+          trap cleanup_build EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          archive="$pgroot/postgresql-17.12.tar.bz2"
+          curl --fail --silent --show-error --proto '=https' --output "$archive" https://ftp.postgresql.org/pub/source/v17.12/postgresql-17.12.tar.bz2
+          test "$(stat -c %s "$archive")" = 22292547
+          printf '%s  %s\n' '9cf136a703d8ee2f83465c43be4e9e8e7930c82b0bfba13be7e2537be769ac55' "$archive" | sha256sum --check --strict
+          tar -xjf "$archive" -C "$pgroot"
+          (
+            cd "$pgroot/postgresql-17.12"
+            ./configure --prefix="$pgroot/install" --with-ssl=openssl
+            make -j2
+            make -j2 install
+          )
+          bin="$pgroot/install/bin"
+          for tool in initdb pg_ctl pg_controldata postgres psql; do test -x "$bin/$tool"; done
+          test "$("$bin/postgres" --version)" = 'postgres (PostgreSQL) 17.12'
+          printf 'EXPENSEER_PG_BUILD_ROOT=%s\nEXPENSEER_PG_BIN=%s\n' "$pgroot" "$bin" >> "$GITHUB_ENV"
+          keep=1
+      - name: Qualify investment fixture API and Settings UI on disposable PostgreSQL and browser
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          bin="$EXPENSEER_PG_BIN"
+          test "$bin" = "$EXPENSEER_PG_BUILD_ROOT/install/bin"
+          test "$("$bin/postgres" --version)" = 'postgres (PostgreSQL) 17.12'
+          work=$(mktemp -d "$RUNNER_TEMP/expenseer-m4.XXXXXXXX")
+          db_started=0
+          app_pid=''
+          stop_app() {
+            if [[ -n "$app_pid" ]]; then
+              kill -TERM "$app_pid" 2>/dev/null || true
+              for attempt in {1..20}; do
+                kill -0 "$app_pid" 2>/dev/null || break
+                sleep 0.2
+              done
+              kill -KILL "$app_pid" 2>/dev/null || true
+              wait "$app_pid" || true
+              app_pid=''
+            fi
+          }
+          cleanup() {
+            rc=$?
+            trap - EXIT
+            stop_app
+            if (( db_started )) || [[ -f "$work/pg-data/postmaster.pid" ]]; then
+              if ! "$bin/pg_ctl" -D "$work/pg-data" -w -t 15 -m fast stop >/dev/null 2>&1; then
+                echo 'Owned PostgreSQL did not confirm shutdown'; exit 1
+              fi
+            fi
+            [[ "$work" == "$RUNNER_TEMP"/expenseer-m4.* && -d "$work" && ! -L "$work" ]] || exit 1
+            rm -rf -- "$work"
+            exit "$rc"
+          }
+          trap cleanup EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          for port in 4173 55432; do test -z "$(ss -H -ltn "sport = :$port")"; done
+          secret() { node -e "process.stdout.write(require('node:crypto').randomBytes(24).toString('hex').toUpperCase())"; }
+          bootstrap=$(secret); dev=$(secret); test_db=$(secret)
+          printf '%s\n' "$bootstrap" > "$work/bootstrap"
+          "$bin/initdb" -D "$work/pg-data" --username=expenseer_ci_bootstrap --pwfile="$work/bootstrap" --auth=scram-sha-256 --encoding=UTF8 --locale=C >/dev/null
+          rm -- "$work/bootstrap"
+          identity=$(LC_ALL=C "$bin/pg_controldata" "$work/pg-data" | awk -F ': *' '/^Database system identifier:/ {print $2}')
+          [[ "$identity" =~ ^[1-9][0-9]+$ ]]
+          "$bin/pg_ctl" -D "$work/pg-data" -l "$work/postgres.log" -w -t 15 -o "-h 127.0.0.1 -p 55432 -c unix_socket_directories=''" start >/dev/null
+          db_started=1
+          observed=$(PGPASSWORD="$bootstrap" "$bin/psql" -XqAt -h 127.0.0.1 -p 55432 -U expenseer_ci_bootstrap -d postgres -c "SELECT system_identifier || '|' || current_setting('data_directory') || '|' || host(inet_server_addr()) FROM pg_control_system()")
+          test "$observed" = "$identity|$work/pg-data|127.0.0.1"
+          PGPASSWORD="$bootstrap" "$bin/psql" -Xq -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 55432 -U expenseer_ci_bootstrap -d postgres >"$work/provision.log" 2>&1 <<SQL
+          CREATE ROLE expenseer_dev LOGIN PASSWORD '$dev';
+          CREATE ROLE expenseer_test LOGIN PASSWORD '$test_db';
+          REVOKE CONNECT ON DATABASE postgres, template0, template1 FROM PUBLIC;
+          CREATE DATABASE expenseer_dev OWNER expenseer_dev ALLOW_CONNECTIONS false;
+          CREATE DATABASE expenseer_test OWNER expenseer_test ALLOW_CONNECTIONS false;
+          REVOKE CONNECT, TEMPORARY ON DATABASE expenseer_dev, expenseer_test FROM PUBLIC;
+          ALTER DATABASE expenseer_dev ALLOW_CONNECTIONS true;
+          ALTER DATABASE expenseer_test ALLOW_CONNECTIONS true;
+          SQL
+          unset bootstrap
+          state=$(PGPASSWORD="$test_db" "$bin/psql" -XqAt -h 127.0.0.1 -p 55432 -U expenseer_test -d expenseer_test -c "SELECT current_database() || '|' || current_user || '|' || has_database_privilege(current_user, 'expenseer_dev', 'CONNECT')")
+          test "$state" = 'expenseer_test|expenseer_test|false'
+          unset DATABASE_URL TEST_DATABASE_URL
+          export EXPENSEER_CI_BROWSER="$(command -v google-chrome)"
+          export TMPDIR="$work"
+          export EXPENSEER_CI_M4_INVESTMENT_FIXTURE=1 EXPENSEER_CI_M4_INVESTMENT_API=1 EXPENSEER_CI_M4_INVESTMENT_UI=1
+          # Run the full earlier HTTP qualification in this same isolated disposable DB.
+          if ! TEST_DATABASE_URL="postgres://expenseer_test:$test_db@127.0.0.1:55432/expenseer_test" node --experimental-test-isolation=none --test tests/m4-manual-investment-api-postgres.test.ts >"$work/m4-api.log" 2>&1; then
+            grep -E '^# (tests|pass|fail|cancelled|skipped) [0-9]+$|^not ok [0-9]+ - manual investment fixture API requires' "$work/m4-api.log" || true
+            grep -E '^([[:space:]]*#[[:space:]]*)?M4_HTTP_TRANSPORT phase=(rehearsal|ordinary|hosted) cause=(ECONNRESET|ECONNREFUSED|EPIPE|UND_ERR_SOCKET|UND_ERR_CONNECT_TIMEOUT|unknown)$' "$work/m4-api.log" || true
+            grep -oE 'tests/m4-manual-investment-api-postgres\.test\.ts:[0-9]+:[0-9]+' "$work/m4-api.log" | head -n 5 || true
+            exit 1
+          fi
+          for count in 'tests 1' 'pass 1' 'fail 0' 'cancelled 0' 'skipped 0'; do grep -Fxq "# $count" "$work/m4-api.log"; done
+          echo 'PASS prior investment fixture HTTP qualification including ordinary and hosted denial'
+          test -z "$(ss -H -ltn "sport = :4173")"
+          suffix=$(node -e "process.stdout.write(require('node:crypto').randomBytes(8).toString('hex'))")
+          first_pw=$(secret); second_pw=$(secret); denied_pw=$(secret); conflict_pw=$(secret)
+          fixture_input() {
+            printf '{"stage":"%s","actors":[{"email":"smoke-m4-investment-first-%s@example.test","password":"%s"},{"email":"smoke-m4-investment-second-%s@example.test","password":"%s"},{"email":"smoke-m4-investment-denied-%s@example.invalid","password":"%s"},{"email":"smoke-m4-investment-conflict-%s@example.test","password":"%s"}]}\n' "$1" "$suffix" "$first_pw" "$suffix" "$second_pw" "$suffix" "$denied_pw" "$suffix" "$conflict_pw"
+          }
+          fixture_input fixture >"$work/fixture.json"
+          fixture_input ordinary >"$work/ordinary.json"
+          start_app() {
+            local mode="$1"
+            case "$mode" in fixture|ordinary) ;; *) return 1 ;; esac
+            TEST_DATABASE_URL="postgres://expenseer_test:$test_db@127.0.0.1:55432/expenseer_test" \
+              node --experimental-strip-types ci/m4-manual-investment-browser-start.ts "$mode" <"$work/$mode.json" >"$work/app.log" 2>&1 &
+            app_pid=$!
+            for attempt in {1..80}; do
+              kill -0 "$app_pid" 2>/dev/null || break
+              if curl --fail --silent --max-time 2 http://127.0.0.1:4173/api/v1/health >/dev/null 2>&1; then return 0; fi
+              sleep 0.25
+            done
+            echo 'Disposable manual investment application did not confirm readiness'
+            return 1
+          }
+          start_app fixture
+          node ci/m4-manual-investment-browser.mjs <"$work/fixture.json"
+          stop_app
+          start_app ordinary
+          node ci/m4-manual-investment-browser.mjs <"$work/ordinary.json"
+          stop_app
+          unset first_pw second_pw denied_pw conflict_pw test_db dev
+      - name: Remove runner PostgreSQL build and installation
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          root=${EXPENSEER_PG_BUILD_ROOT:-}
+          if [[ -n "$root" ]]; then
+            [[ "$root" == "$RUNNER_TEMP"/expenseer-pg17.* && -d "$root" && ! -L "$root" ]]
+            rm -rf -- "$root"
+          fi

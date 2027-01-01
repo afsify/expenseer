@@ -23,7 +23,7 @@ const valuationFields='id,holding_id AS "holdingId",valuation_date::text AS date
 function unavailable():never{throw new HttpError(422,'investment_fixture_unavailable','A complete manual investment fixture snapshot is unavailable.');}
 function requireProcess(){
   if(process.env.CI!=='true'||process.env.GITHUB_ACTIONS!=='true'||process.env.GITHUB_REF_TYPE!=='branch'
-    ||!['refs/heads/m4-manual-investment-storage-qualification','refs/heads/m4-manual-investment-api-qualification'].includes(process.env.GITHUB_REF??'')
+    ||!['refs/heads/m4-manual-investment-storage-qualification','refs/heads/m4-manual-investment-api-qualification','refs/heads/m4-manual-investment-ui-qualification'].includes(process.env.GITHUB_REF??'')
     ||process.env.EXPENSEER_CI_M4_INVESTMENT_FIXTURE!=='1'
     ||process.platform!=='linux'||process.getuid?.()===0)throw new Error('Manual investment fixture unavailable.');
 }

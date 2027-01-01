@@ -22,6 +22,7 @@ import { ForeignAccountDrafts } from './m4/ForeignAccountDrafts.tsx';
 import { RealCurrencyAccounts } from './m4/RealCurrencyAccounts.tsx';
 import { RealCurrencyTransfers } from './m4/RealCurrencyTransfers.tsx';
 import { ManualDebtFixture } from './m4/ManualDebtFixture.tsx';
+import { ManualInvestmentFixture } from './m4/ManualInvestmentFixture.tsx';
 import { TransactionLabelEditor } from './m2/TransactionLabelEditor.tsx';
 import { Budgets } from './m3/Budgets.tsx';
 import { Goals } from './m3/Goals.tsx';
@@ -326,7 +327,7 @@ function Operations({ signOut }: { signOut: () => void }) {
   </main>;
 }
 
-type WorkspaceIdentity = Identity & { features?: { reconciliation?: boolean; personalCsv?: boolean; personalXlsx?: boolean; foreignAccountDrafts?: boolean; foreignTransferDrafts?: boolean; realCurrencyAccounts?: boolean; realCurrencyTransferRecords?: boolean; realCurrencyExportV3?: boolean; realCurrencyAccountAdmissionV3?: boolean; manualDebtFixture?: boolean; manualDebtFixtureRecords?: boolean; labels?: boolean; budgets?: boolean; goals?: boolean; plannedPayments?: boolean; recurringReminders?: boolean; transactionTemplates?: boolean; expenseForecast?: boolean; savedHistoryFilters?: boolean; categoryRules?: boolean; bulkExpenseCategory?: boolean; reportingExclusions?: boolean } };
+type WorkspaceIdentity = Identity & { features?: { reconciliation?: boolean; personalCsv?: boolean; personalXlsx?: boolean; foreignAccountDrafts?: boolean; foreignTransferDrafts?: boolean; realCurrencyAccounts?: boolean; realCurrencyTransferRecords?: boolean; realCurrencyExportV3?: boolean; realCurrencyAccountAdmissionV3?: boolean; manualDebtFixture?: boolean; manualDebtFixtureRecords?: boolean; manualInvestmentFixture?: boolean; manualInvestmentFixtureRecords?: boolean; labels?: boolean; budgets?: boolean; goals?: boolean; plannedPayments?: boolean; recurringReminders?: boolean; transactionTemplates?: boolean; expenseForecast?: boolean; savedHistoryFilters?: boolean; categoryRules?: boolean; bulkExpenseCategory?: boolean; reportingExclusions?: boolean } };
 
 export function Workspace({ enableCsvImport = false, enableCategoryReports = false, enableReconciliation = false }: {
   enableCsvImport?: boolean; enableCategoryReports?: boolean; enableReconciliation?: boolean;
@@ -524,10 +525,13 @@ export function Workspace({ enableCsvImport = false, enableCategoryReports = fal
           ? { ...current, identity: { ...current.identity, showArchivedAccounts } } : current)} signOut={() => void signOut()} />}
       {active === '/app/preferences' && identity.features?.categoryRules === true &&
         <CategoryRules key={identity.csrfToken} csrf={identity.csrfToken} revision={revision} />}
-      {active === '/app/preferences' && identity.features?.personalCsv === true && identity.features?.realCurrencyAccounts !== true && identity.features?.manualDebtFixture !== true &&
+      {active === '/app/preferences' && identity.features?.personalCsv === true && identity.features?.realCurrencyAccounts !== true && identity.features?.manualDebtFixture !== true && identity.features?.manualInvestmentFixture !== true &&
         <PersonalCsvDownload key={identity.csrfToken} />}
-      {active === '/app/preferences' && identity.features?.personalXlsx === true && identity.features?.realCurrencyAccounts !== true && identity.features?.manualDebtFixture !== true &&
+      {active === '/app/preferences' && identity.features?.personalXlsx === true && identity.features?.realCurrencyAccounts !== true && identity.features?.manualDebtFixture !== true && identity.features?.manualInvestmentFixture !== true &&
         <PersonalXlsxDownload key={identity.csrfToken} />}
+      {identity.features?.manualInvestmentFixture === true && <div hidden={active !== '/app/preferences'}>
+        <ManualInvestmentFixture key={identity.csrfToken} csrf={identity.csrfToken} visible={active === '/app/preferences'} legacyCsv={identity.features?.personalCsv === true} legacyXlsx={identity.features?.personalXlsx === true}/>
+      </div>}
       {identity.features?.manualDebtFixture === true && <div hidden={active !== '/app/preferences'}>
         <ManualDebtFixture key={identity.csrfToken} csrf={identity.csrfToken} visible={active === '/app/preferences'} legacyCsv={identity.features?.personalCsv === true} legacyXlsx={identity.features?.personalXlsx === true} />
       </div>}

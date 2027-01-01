@@ -109,7 +109,7 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
     && process.platform==='linux' && process.getuid?.()!==0 ? manualDebtFixture(pool) : null;
   const investmentFixture = !hosted && localTest===true && manualInvestmentFixtureMode==='synthetic-only'
     && origin==='http://127.0.0.1:4173' && process.env.CI==='true' && process.env.GITHUB_ACTIONS==='true'
-    && process.env.GITHUB_REF_TYPE==='branch' && process.env.GITHUB_REF==='refs/heads/m4-manual-investment-api-qualification'
+    && process.env.GITHUB_REF_TYPE==='branch' && ['refs/heads/m4-manual-investment-api-qualification','refs/heads/m4-manual-investment-ui-qualification'].includes(process.env.GITHUB_REF??'')
     && process.env.EXPENSEER_CI_M4_INVESTMENT_FIXTURE==='1' && process.env.EXPENSEER_CI_M4_INVESTMENT_API==='1'
     && process.platform==='linux' && process.getuid?.()!==0 ? manualInvestmentFixture(pool) : null;
   const forecastEnabled = !hosted && localTest && enableExpenseForecast && enablePlannedPayments && enableRecurringReminders;
