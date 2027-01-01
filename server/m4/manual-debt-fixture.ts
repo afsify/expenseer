@@ -5,6 +5,7 @@ import { summarizeManualDebt } from '../../shared/m4/manual-debt.ts';
 import { inTransaction } from '../db.ts';
 import { check, conflict, HttpError, missing } from '../error.ts';
 import type { Scope } from '../model.ts';
+import { requireNoManualInvestmentFixture, requireNoForeignCurrencyRecords } from './currency-export-guard.ts';
 
 const id=z.uuid().transform(value=>value.toLowerCase());
 const date=z.string().length(10).refine(value=>validLedgerDate(value+'T00:00:00Z'));
@@ -22,8 +23,9 @@ const maxDebts=100,maxRepayments=1000,maxBytes=2*1024*1024;
 function unavailable():never {throw new HttpError(422,'debt_fixture_unavailable','A complete manual debt fixture snapshot is unavailable.');}
 function requireProcess(){
   if(process.env.CI!=='true'||process.env.GITHUB_ACTIONS!=='true'||process.env.GITHUB_REF_TYPE!=='branch'
-    ||!['refs/heads/m4-manual-debt-storage-qualification','refs/heads/m4-manual-debt-api-qualification','refs/heads/m4-manual-debt-ui-qualification'].includes(process.env.GITHUB_REF??'')
+    ||!['refs/heads/m4-manual-debt-storage-qualification','refs/heads/m4-manual-debt-api-qualification','refs/heads/m4-manual-debt-ui-qualification','refs/heads/m4-manual-investment-storage-qualification'].includes(process.env.GITHUB_REF??'')
     ||process.env.EXPENSEER_CI_M4_DEBT_FIXTURE!=='1'
+    ||(process.env.GITHUB_REF==='refs/heads/m4-manual-investment-storage-qualification'&&process.env.EXPENSEER_CI_M4_INVESTMENT_FIXTURE!=='1')
     ||process.platform!=='linux'||process.getuid?.()===0) throw new Error('Manual debt fixture unavailable.');
 }
 async function requireDatabase(client:PoolClient){
@@ -34,6 +36,8 @@ async function requireDatabase(client:PoolClient){
   if(identity.rowCount!==1) throw new Error('Manual debt fixture unavailable.');
 }
 async function snapshot(client:PoolClient,scope:Scope){
+  await requireNoManualInvestmentFixture(client,scope.workspaceId);
+  await requireNoForeignCurrencyRecords(client,scope.workspaceId);
   const debts=(await client.query<Debt>(`SELECT ${debtFields} FROM expenseer_debt_fixture.debts
     WHERE workspace_id=$1 AND owner_user_id=$2 ORDER BY id LIMIT $3`,[scope.workspaceId,scope.userId,maxDebts+1])).rows;
   const repayments=(await client.query<Repayment>(`SELECT ${repaymentFields} FROM expenseer_debt_fixture.repayments
@@ -66,7 +70,10 @@ export function manualDebtFixture(pool:Pool){
     const scope=check(scopeInput,raw);
     return inTransaction(pool,async client=>{
       await requireDatabase(client);
-      if(!readOnly) await client.query("SELECT pg_advisory_xact_lock(hashtextextended('expenseer:manual-debt-fixture:v1:' || ($1::uuid)::text,0))",[scope.workspaceId]);
+      if(!readOnly){
+        await client.query("SELECT pg_advisory_xact_lock(hashtextextended('expenseer:workspace-mutation:v1:' || ($1::uuid)::text,0))",[scope.workspaceId]);
+        await client.query("SELECT pg_advisory_xact_lock(hashtextextended('expenseer:manual-debt-fixture:v1:' || ($1::uuid)::text,0))",[scope.workspaceId]);
+      }
       const allowed=await client.query(`SELECT 1 FROM public.memberships m JOIN public.users u ON u.id=m.user_id AND u.verified_at IS NOT NULL
         JOIN public.subscriptions s ON s.workspace_id=m.workspace_id AND s.plan_code='free' AND s.status='active'
         WHERE m.workspace_id=$1 AND m.user_id=$2 AND m.role='owner' AND right(u.email,13)='@example.test'

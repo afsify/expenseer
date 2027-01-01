@@ -16,6 +16,11 @@ export async function foreignCurrencyTableExists(client: PoolClient): Promise<bo
 
 export async function requireLegacyCurrencyExport(client: PoolClient, workspaceId: string): Promise<void> {
   await requireNoManualDebtFixture(client, workspaceId);
+  await requireNoManualInvestmentFixture(client, workspaceId);
+  await requireNoForeignCurrencyRecords(client, workspaceId);
+}
+
+export async function requireNoForeignCurrencyRecords(client:PoolClient,workspaceId:string):Promise<void>{
   if (!await foreignCurrencyTableExists(client)) return;
   const result = await client.query<{ present: boolean }>(`SELECT EXISTS (SELECT 1 FROM public.foreign_currency_accounts
     WHERE workspace_id=$1) AS present`, [workspaceId]);
@@ -41,4 +46,19 @@ export async function requireNoManualDebtFixture(client:PoolClient,workspaceId:s
     OR EXISTS(SELECT 1 FROM expenseer_debt_fixture.repayments WHERE workspace_id=$1) AS present`,[workspaceId]);
   if(present.rows.length!==1||present.rows[0].present!==false)
     throw new HttpError(422,'debt_export_required','This workspace contains manual debt fixture records. No complete personal export is available.');
+}
+
+/** Legacy complete exports and standalone incompatible fixture domains must
+ * not omit manual investment rows or silently treat a partial schema as empty. */
+export async function requireNoManualInvestmentFixture(client:PoolClient,workspaceId:string):Promise<void>{
+  const {rows}=await client.query<{holdings:boolean;valuations:boolean}>(`SELECT
+    pg_catalog.to_regclass('expenseer_investment_fixture.holdings') IS NOT NULL AS holdings,
+    pg_catalog.to_regclass('expenseer_investment_fixture.valuations') IS NOT NULL AS valuations`);
+  if(rows.length!==1||typeof rows[0].holdings!=='boolean'||typeof rows[0].valuations!=='boolean'||rows[0].holdings!==rows[0].valuations)
+    throw new HttpError(422,'export_snapshot_unavailable','A complete personal export is unavailable.');
+  if(!rows[0].holdings)return;
+  const present=await client.query<{present:boolean}>(`SELECT EXISTS(SELECT 1 FROM expenseer_investment_fixture.holdings WHERE workspace_id=$1)
+    OR EXISTS(SELECT 1 FROM expenseer_investment_fixture.valuations WHERE workspace_id=$1) AS present`,[workspaceId]);
+  if(present.rows.length!==1||present.rows[0].present!==false)
+    throw new HttpError(422,'investment_export_required','This workspace contains manual investment fixture records. No complete personal export is available.');
 }

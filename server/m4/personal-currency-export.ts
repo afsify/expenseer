@@ -6,7 +6,7 @@ import { check, HttpError, missing } from '../error.ts';
 import type { Scope } from '../model.ts';
 import { identifier } from '../validation.ts';
 import { loadBoundedImportSnapshot } from '../m2/csv-snapshot.ts';
-import { foreignCurrencyTableExists, requireNoManualDebtFixture } from './currency-export-guard.ts';
+import { foreignCurrencyTableExists, requireNoManualDebtFixture, requireNoManualInvestmentFixture } from './currency-export-guard.ts';
 
 export const personalCurrencyExportContract = 'personal-currency-v2';
 export const personalCurrencyExportMime = 'application/json';
@@ -77,6 +77,7 @@ export async function readCurrencyBaseSnapshot(client: PoolClient, scope: Scope)
     WHERE workspace_id=$1 AND owner_user_id=$2 AND export_contract=$3`, [scope.workspaceId, scope.userId, personalCurrencyExportContract]);
   if (permit.rowCount !== 1) missing('Currency export');
   await requireNoManualDebtFixture(client, scope.workspaceId);
+  await requireNoManualInvestmentFixture(client, scope.workspaceId);
 
   const snapshot = await loadBoundedImportSnapshot(client, scope, bounds);
   if (!snapshot.complete || snapshot.workspaceId !== scope.workspaceId) unavailable();
