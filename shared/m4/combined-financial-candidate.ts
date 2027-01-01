@@ -35,6 +35,13 @@ const transaction=scope.extend({id,kind:z.enum(transactionKinds),currencyCode:z.
 // Migration 003 persists no timestamp or version for labels or links.
 const label=scope.extend({id,name:z.string().refine(v=>[...v].length>=1&&[...v].length<=40&&!v.includes('\0')&&v===v.replace(/^ +| +$/g,''))});
 const transactionLabel=scope.extend({transactionId:id,labelId:id});
+// Planning rows are manual records, not extra ledger postings or balances.
+const month=z.string().regex(/^20[0-9]{2}-(0[1-9]|1[0-2])$/).length(7);
+const planningDate=date.refine(v=>v>='2000-01-01'&&v<='2099-12-31');
+const planningTitle=z.string().refine(v=>{const n=[...v.replace(/^ +| +$/g,'')].length;return n>=1&&n<=80&&!v.includes('\0');});
+const monthlyBudget=scope.extend({categoryId:id,categoryKind:z.literal('expense'),month,limitPaise:positive,version});
+const savingsGoal=scope.extend({id,title:planningTitle,targetPaise:positive,savedPaise:nonnegative,targetDate:planningDate.nullable(),archivedAt:timestamp.nullable(),version});
+const plannedPayment=scope.extend({id,title:planningTitle,amountPaise:positive,dueDate:planningDate,note:z.string().refine(v=>[...v].length<=300&&!v.includes('\0')),status:z.enum(['planned','completed','cancelled']),version});
 const foreignAccount=scope.extend({id,name,kind:z.enum(accountKinds),currencyCode:currency,minorDigits:digits,openingMinor:signed,version,archivedAt:timestamp.nullable(),createdAt:timestamp});
 const foreignTransfer=scope.extend({id,sourceId:id,targetId:id,sourceCurrency:currency,targetCurrency:currency,sourceDigits:digits,targetDigits:digits,
   debitMinor:negative,creditMinor:positive,rateTargetMajorPerSourceMajor:z.string().max(22),rounded:z.boolean(),occurredAt:timestamp,recordedAt:timestamp});
@@ -44,23 +51,23 @@ const holding=scope.extend({id,label:name,acquiredDate:date,historicalCostPaise:
 const valuation=scope.extend({id,holdingId:id,date,recordedValuePaise:nonnegative});
 const statement=scope.extend({id,accountId:id,periodStart:date,periodEnd:date,dueDate:date,billedAmountPaise:nonnegative,billedPrincipalPaise:nonnegative.nullable(),minimumDueAtIssuePaise:nonnegative.nullable()});
 const credit=scope.extend({id,accountId:id,statementId:id,creditedDate:date,amountCreditedPaise:positive});
-const caps={accounts:1000,categories:1000,transactions:5000,labels:1000,transactionLabels:50000,foreignOpeningAccounts:1000,foreignTransferRecords:1000,
+const caps={accounts:1000,categories:1000,transactions:5000,labels:1000,transactionLabels:50000,monthlyBudgets:10000,savingsGoals:1000,plannedPayments:5000,foreignOpeningAccounts:1000,foreignTransferRecords:1000,
   debts:100,repayments:1000,holdings:100,valuations:1000,statements:120,credits:1000} as const;
 const count=(max:number)=>z.number().int().min(0).max(max);
 const inventory=z.strictObject({
   workspace:z.literal(1),accounts:count(caps.accounts),categories:count(caps.categories),transactions:count(caps.transactions),
-  labels:count(caps.labels),transactionLabels:count(caps.transactionLabels),
+  labels:count(caps.labels),transactionLabels:count(caps.transactionLabels),monthlyBudgets:count(caps.monthlyBudgets),savingsGoals:count(caps.savingsGoals),plannedPayments:count(caps.plannedPayments),
   foreignOpeningAccounts:count(caps.foreignOpeningAccounts),foreignTransferRecords:count(caps.foreignTransferRecords),
   debts:count(caps.debts),repayments:count(caps.repayments),holdings:count(caps.holdings),valuations:count(caps.valuations),
   statements:count(caps.statements),credits:count(caps.credits),
   // These existing personal-data tables are NOT in v2/v3 or this candidate.
   // A complete candidate cannot be produced if any is nonempty or unmeasured.
-  monthlyBudgets:z.literal(0),savingsGoals:z.literal(0),plannedPayments:z.literal(0),
   recurringReminders:z.literal(0),transactionTemplates:z.literal(0),savedHistoryFilters:z.literal(0),categoryRules:z.literal(0),
   reportingExclusionEvents:z.literal(0),expenseCategorySplits:z.literal(0),expenseCategoryAllocations:z.literal(0),expenseCategorySplitEvents:z.literal(0),
 });
 const rows=z.strictObject({accounts:z.array(account).max(caps.accounts),categories:z.array(category).max(caps.categories),transactions:z.array(transaction).max(caps.transactions),
   labels:z.array(label).max(caps.labels),transactionLabels:z.array(transactionLabel).max(caps.transactionLabels),
+  monthlyBudgets:z.array(monthlyBudget).max(caps.monthlyBudgets),savingsGoals:z.array(savingsGoal).max(caps.savingsGoals),plannedPayments:z.array(plannedPayment).max(caps.plannedPayments),
   foreignOpeningAccounts:z.array(foreignAccount).max(caps.foreignOpeningAccounts),foreignTransferRecords:z.array(foreignTransfer).max(caps.foreignTransferRecords),
   debts:z.array(debt).max(caps.debts),repayments:z.array(repayment).max(caps.repayments),holdings:z.array(holding).max(caps.holdings),
   valuations:z.array(valuation).max(caps.valuations),statements:z.array(statement).max(caps.statements),credits:z.array(credit).max(caps.credits)});
@@ -86,12 +93,13 @@ export function buildCombinedFinancialCandidate(rawOwner:unknown,rawInput:unknow
   if(item.manualAsOf>item.capturedAt.slice(0,10))fail();
   for(const key of Object.keys(caps) as (keyof typeof caps)[]){
     const list=item.rows[key];
-    if(list.length!==item.inventory[key]||new Set(list.map(r=>'id' in r?r.id:r.transactionId+':'+r.labelId)).size!==list.length)fail();
+    if(list.length!==item.inventory[key]||new Set(list.map(r=>'id' in r?r.id:'transactionId' in r?r.transactionId+':'+r.labelId:r.month+':'+r.categoryId)).size!==list.length)fail();
     for(const row of list)same(owner,row);
   }
   const r=item.rows,accounts=mapById(r.accounts),categories=mapById(r.categories),balances=new Map(r.accounts.map(a=>[a.id,BigInt(a.openingMinor)]));
   const labels=mapById(r.labels),transactions=mapById(r.transactions);
   for(const link of r.transactionLabels)if(!labels.has(link.labelId)||!transactions.has(link.transactionId))fail();
+  for(const budget of r.monthlyBudgets)if(categories.get(budget.categoryId)?.kind!==budget.categoryKind)fail();
   for(const tx of r.transactions){
     if(!accounts.has(tx.accountId))fail();
     const amount=BigInt(tx.amountMinor);
@@ -135,6 +143,8 @@ export function buildCombinedFinancialCandidate(rawOwner:unknown,rawInput:unknow
     inventory:item.inventory,workspace:withoutScope(item.workspace),
     inrLedger:{currencyCode:'INR' as const,minorDigits:2 as const,accounts:order(r.accounts).map(withoutScope),categories:order(r.categories).map(withoutScope),transactions:order(r.transactions).map(withoutScope),
       labels:order(r.labels).map(withoutScope),transactionLabels:[...r.transactionLabels].sort((a,b)=>a.transactionId.localeCompare(b.transactionId)||a.labelId.localeCompare(b.labelId)).map(withoutScope)},
+    planning:{currencyCode:'INR' as const,minorDigits:2 as const,monthlyBudgets:[...r.monthlyBudgets].sort((a,b)=>a.month.localeCompare(b.month)||a.categoryId.localeCompare(b.categoryId)).map(withoutScope),
+      savingsGoals:order(r.savingsGoals).map(withoutScope),plannedPayments:order(r.plannedPayments).map(withoutScope)},
     foreignOpeningAccounts:order(r.foreignOpeningAccounts).map(withoutScope),foreignTransferRecords:order(r.foreignTransferRecords).map(withoutScope),foreignAccountProjections:foreignProjections,
     manualDebt:{currencyCode:'INR' as const,minorDigits:2 as const,debts:order(r.debts).map(withoutScope),repayments:order(r.repayments).map(withoutScope),projections:debtProjections},
     manualInvestment:{currencyCode:'INR' as const,minorDigits:2 as const,holdings:order(r.holdings).map(withoutScope),valuations:order(r.valuations).map(withoutScope),projection:investmentProjection},

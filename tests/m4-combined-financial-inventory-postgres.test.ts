@@ -20,7 +20,7 @@ import type { PoolClient } from 'pg';
 
 test('combined financial inventory uses one independent disposable read-only workspace snapshot',async()=>{
   assert.equal(process.env.CI,'true');assert.equal(process.env.GITHUB_ACTIONS,'true');assert.equal(process.env.GITHUB_REF_TYPE,'branch');
-  assert.equal(process.env.GITHUB_REF,'refs/heads/m4-combined-financial-v4-labels-qualification');
+  assert.equal(process.env.GITHUB_REF,'refs/heads/m4-combined-financial-v4-planning-qualification');
   assert.equal(process.env.EXPENSEER_CI_M4_COMBINED_INVENTORY,'1');
   const url=localDatabaseUrl(process.env.TEST_DATABASE_URL,'expenseer_test'),target=new URL(url);
   assert.equal(target.hostname,'127.0.0.1');assert.equal(target.port,'55432');assert.equal(target.username,'expenseer_test');assert.match(target.password,/^[A-F0-9]{48}$/);
@@ -156,16 +156,39 @@ test('combined financial inventory uses one independent disposable read-only wor
     assert.deepEqual(labeled.inrLedger.labels,[{id:labelId,name:'Fictional label'},{id:anotherLabelId,name:'Fictional second label'}].sort((a,b)=>a.id.localeCompare(b.id)));
     assert.deepEqual(labeled.inrLedger.transactionLabels,[{transactionId:spent.id,labelId},{transactionId:spent.id,labelId:anotherLabelId},{transactionId:tx.id,labelId}].sort((a,b)=>a.transactionId.localeCompare(b.transactionId)||a.labelId.localeCompare(b.labelId)));
     assert.deepEqual(labeled.inrLedger.accounts,ledger.inrLedger.accounts);assert.deepEqual(labeled.inrLedger.transactions,ledger.inrLedger.transactions);
-    // Remaining omitted data must still be refused in a fresh snapshot.
+    // All three planning tables are independently counted, no inferred posting.
+    const goalId=randomUUID(),paymentId=randomUUID(),cancelledId=randomUUID(),foreignGoalId=randomUUID(),foreignPaymentId=randomUUID();
+    const archive='2026-08-01T00:00:00.000Z';
+    await pool.query("INSERT INTO public.savings_goals(workspace_id,id,title,target_paise,saved_paise) VALUES($1,$2,'Fictional foreign goal',1000,0)",[denied.workspaceId,foreignGoalId]);
+    await pool.query("INSERT INTO public.planned_payments(workspace_id,id,title,amount_paise,due_date) VALUES($1,$2,'Fictional foreign payment',1000,'2026-08-01')",[denied.workspaceId,foreignPaymentId]);
+    await assert.rejects(pool.query("INSERT INTO public.monthly_budgets(workspace_id,category_id,month,limit_paise) VALUES($1,$2,'2026-08',1000)",[denied.workspaceId,category.id]),{code:'23503'});
     await inTransaction(pool,async client=>{
       const initial=await probeCombinedInventoryInSnapshot(client,ledgerOwner);assert.deepEqual(initial,changed);
-      await pool.query("INSERT INTO public.monthly_budgets(workspace_id,category_id,month,limit_paise) VALUES($1,$2,'2026-08',1000)",[ledgerOwner.workspaceId,category.id]);
+      await inTransaction(pool,async writer=>{
+        await writer.query("INSERT INTO public.monthly_budgets(workspace_id,category_id,month,limit_paise,version) VALUES($1,$2,'2026-08',9000000000000000,2)",[ledgerOwner.workspaceId,category.id]);
+        await writer.query("INSERT INTO public.savings_goals(workspace_id,id,title,target_paise,saved_paise,target_date,archived_at,version) VALUES($1,$2,'Fictional goal',1000,1500,NULL,$3,3)",[ledgerOwner.workspaceId,goalId,archive]);
+        await writer.query("INSERT INTO public.planned_payments(workspace_id,id,title,amount_paise,due_date,note,status,version) VALUES($1,$2,'Fictional planned payment',999,'2099-12-31','=Fictional note','planned',1),($1,$3,'Fictional cancelled payment',500,'2026-08-01','','cancelled',2)",[ledgerOwner.workspaceId,paymentId,cancelledId]);
+      });
       const pinned=JSON.parse(await readCombinedCandidateInSnapshot(client,ledgerOwner));assert.deepEqual(pinned.inventory,initial);
       assert.deepEqual(pinned.inrLedger.transactionLabels,labeled.inrLedger.transactionLabels);
+      assert.deepEqual(pinned.planning,{currencyCode:'INR',minorDigits:2,monthlyBudgets:[],savingsGoals:[],plannedPayments:[]});
+    },true);
+    const planned=JSON.parse(await readCombinedCandidate(pool,ledgerOwner));
+    assert.equal(planned.inventory.monthlyBudgets,1);assert.equal(planned.inventory.savingsGoals,1);assert.equal(planned.inventory.plannedPayments,2);
+    assert.deepEqual(planned.planning,{currencyCode:'INR',minorDigits:2,monthlyBudgets:[{categoryId:category.id,categoryKind:'expense',month:'2026-08',limitPaise:'9000000000000000',version:2}],
+      savingsGoals:[{id:goalId,title:'Fictional goal',targetPaise:'1000',savedPaise:'1500',targetDate:null,archivedAt:archive,version:3}],
+      plannedPayments:[{id:paymentId,title:'Fictional planned payment',amountPaise:'999',dueDate:'2099-12-31',note:'=Fictional note',status:'planned',version:1},
+        {id:cancelledId,title:'Fictional cancelled payment',amountPaise:'500',dueDate:'2026-08-01',note:'',status:'cancelled',version:2}].sort((a,b)=>a.id.localeCompare(b.id))});
+    assert.deepEqual(planned.inrLedger,labeled.inrLedger);
+    // Remaining omitted data must still fail closed in a fresh snapshot.
+    await inTransaction(pool,async client=>{
+      const initial=await probeCombinedInventoryInSnapshot(client,ledgerOwner);assert.equal(initial.recurringReminders,0);
+      await pool.query("INSERT INTO public.recurring_reminders(workspace_id,id,title,amount_paise,anchor_day,next_due_date) VALUES($1,$2,'Fictional omitted reminder',100,1,'2026-09-01')",[ledgerOwner.workspaceId,randomUUID()]);
+      const pinned=JSON.parse(await readCombinedCandidateInSnapshot(client,ledgerOwner));assert.deepEqual(pinned.inventory,initial);assert.deepEqual(pinned.planning,planned.planning);
     },true);
     await assert.rejects(readCombinedCandidate(pool,ledgerOwner),{code:'combined_candidate_unavailable'});
     const unrelated=await inTransaction(pool,c=>probeCombinedInventoryInSnapshot(c,empty),true);
-    assert.equal(unrelated.labels,0);assert.equal(unrelated.transactionLabels,0);assert.equal(unrelated.monthlyBudgets,0);
+    assert.equal(unrelated.labels,0);assert.equal(unrelated.transactionLabels,0);assert.equal(unrelated.monthlyBudgets,0);assert.equal(unrelated.savingsGoals,0);assert.equal(unrelated.plannedPayments,0);assert.equal(unrelated.recurringReminders,0);
     assert.equal(await readPersonalCsv(pool,empty),beforeSchemas);
   }finally{await pool.end();}
 });
