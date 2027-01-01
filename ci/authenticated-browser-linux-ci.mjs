@@ -1646,7 +1646,7 @@ try {
     const entry={monthMatches:false,status:null,code:'pending'};
     diagnostic.requests++;
     if(diagnostic.outcomes.length<3) diagnostic.outcomes.push(entry);
-    try{entry.monthMatches=JSON.parse(options.body).month===diagnostic.expectedMonth;}catch{}
+    try{entry.monthMatches=JSON.parse(options.body).month===diagnostic.expectedMonth;}catch{entry.monthMatches=false;}
     try{
      const response=await upstream(resource,options);
      entry.status=response.status;

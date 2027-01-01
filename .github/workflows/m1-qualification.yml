@@ -48,7 +48,7 @@ jobs:
           test "$(node --version)" = v22.23.5
           test "$(id -u)" -ne 0
           test ! -e .env && test ! -L .env
-          printf '%s  %s\n' '067f1b0821f3f1b0e06dc28486f428542a6ac18cd51de8d401ce91d310e5b572' ci/authenticated-browser-linux-ci.mjs | sha256sum --check --status
+          printf '%s  %s\n' 'cc80008f7c79b843f426b731ca0f7c20acb8919444bc349e6e93d5e1dd93b541' ci/authenticated-browser-linux-ci.mjs | sha256sum --check --status
           printf '%s  %s\n' 'a1084096b277a040fb84d92789c9059f0bb5878b830925ddad2c11cb84fb5f76' ci/synthetic-split-browser-start.ts | sha256sum --check --status
           browser=$(command -v google-chrome)
           test -x "$(realpath "$browser")"
