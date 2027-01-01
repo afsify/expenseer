@@ -431,7 +431,9 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
   if (!hosted && enableBudgets) {
     privateApi.get('/budgets', async (req, res: Res) => {
       const { month } = check(budgetQuery, req.query);
-      res.json(await readBudgets(pool, scope(res).workspaceId, month));
+      const allocationAware = await isSyntheticSplitOwner(req, res);
+      const budgets = await readBudgets(pool, scope(res).workspaceId, month, allocationAware);
+      res.json(allocationAware ? { ...budgets, allocationAware: true } : budgets);
     });
     privateApi.patch('/budgets', async (req, res: Res) => {
       const input = check(budgetInput, req.body);

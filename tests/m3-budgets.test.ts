@@ -53,6 +53,11 @@ test('routes and UI retain owner gating, workspace command handling and session 
   const read = (p: string) => readFileSync(new URL('../' + p, import.meta.url), 'utf8');
   const app = read('server/app.ts');
   assert.match(app, /!hosted && enableBudgets && workspaceId && !isAdmin && plan === 'free'/);
+  assert.match(app, /const budgets = await readBudgets\(pool, scope\(res\)\.workspaceId, month, allocationAware\);/);
+  assert.match(app, /const allocationAware = await isSyntheticSplitOwner\(req, res\);\s*const budgets = await readBudgets/);
+  assert.match(app, /res\.json\(allocationAware \? \{ \.\.\.budgets, allocationAware: true \} : budgets\);/);
+  assert.match(app, /if \(!protectFixtureSplits \|\| req\.socket\.remoteAddress !== '127\.0\.0\.1'\) return false;/);
+  assert.match(read('web/m3/Budgets.tsx'), /budgets\.data\.allocationAware === true/);
   assert.match(app, /command\(req, res, 'budget.save', input, client => saveBudget\(client, scope\(res\).workspaceId/);
   assert.match(read('web/workspace.tsx'), /<Budgets key=\{identity.csrfToken\}/);
   assert.match(read('web/m3/Budgets.tsx'), /!item.archived && <form/);

@@ -355,6 +355,12 @@ try {
    return [...(row?.querySelectorAll('dd')??[])].map(node=>node.textContent.trim()).join('|')==='₹15.00|₹12.05|₹2.95'
     && row.textContent.includes('Remaining');
   },'updated August budget and remaining balance',budgetPanel);
+  assert.equal(await evaluate(async()=>{
+   const response=await fetch('/api/v1/budgets?month=2026-08');
+   if(response.status!==200) throw new Error('Missing ordinary budget response');
+   return 'allocationAware' in await response.json();
+  }),false);
+  assert.equal(await evaluate(s=>document.querySelector(s).textContent.includes('Spending follows expense category allocations'),budgetPanel),false);
   pass('monthly budget create, usage and update through authenticated UI');
   current='M3 manual savings goal create, progress and archive';
   await nav('/app/goals','Savings goals');
@@ -1609,6 +1615,64 @@ try {
   }
   const reportBefore=await checkSplitReport([['Fictional split clone category A','₹2.06',2],
    ['Fictional split clone category B','₹2.00',2],['Fictional panel history A','₹2.03',1],['Fictional panel history B','₹2.06',1]]);
+  current='M3 split allocation-aware category budgets before editing';
+  const budgetMonth=istDay(fixture.source.occurredAt).slice(0,7);
+  const cloneBudgetMonth=istDay(cloned.detail.occurredAt).slice(0,7);
+  const sameBudgetMonth=budgetMonth===cloneBudgetMonth;
+  const budgetA=fixture.expectedAllocations.find(row=>row.amountPaise==='103').categoryId;
+  const budgetB=fixture.expectedAllocations.find(row=>row.amountPaise==='100').categoryId;
+  const budgetNames=['Fictional split clone category A','Fictional split clone category B'];
+  const splitBudgetPanel='section[aria-label="Monthly category budgets"]';
+  const budgetMoney=value=>{
+   const absolute=BigInt(value)<0n?-BigInt(value):BigInt(value);
+   return '₹'+(absolute/100n)+'.'+String(absolute%100n).padStart(2,'0');
+  };
+  async function checkSplitBudgets(month,spent,create=false){
+   // Always remount the existing budget page to read current ledger allocations.
+   await nav('/app/transactions','Activity');
+   await nav('/app/budgets','Budgets');
+   await fill('input[type=month]',month);
+   await check(s=>document.querySelector(s)?.textContent.includes('Spending follows expense category allocations'), 'visible allocation-aware budgets',splitBudgetPanel);
+   if(create){
+    for(const [index,name] of budgetNames.entries()){
+     await check((s,label)=>[...document.querySelectorAll(s+' select[name=categoryId] option')].some(o=>o.textContent===label),
+      'available fictional budget category',splitBudgetPanel,name);
+     await fill(splitBudgetPanel+' select[name=categoryId]',{text:name});
+     await fill(splitBudgetPanel+' form.field-stack input[name=limit]',index===0?'2.00':'1.50');
+     await button('Set budget',splitBudgetPanel+' button');
+     await check((s,label)=>[...document.querySelectorAll(s+' h2')].some(h=>h.textContent===label),
+      'new fictional budget created',splitBudgetPanel,name);
+    }
+   }
+   const limits=['200','150'];
+   const expected=budgetNames.map((name,index)=>{
+    const spentPaise=String(spent[index]);
+    const remaining=(BigInt(limits[index])-BigInt(spentPaise)).toString();
+    return {name,limitPaise:limits[index],spentPaise,remainingPaise:remaining,overBudget:BigInt(remaining)<0n,
+     display:[budgetMoney(limits[index]),budgetMoney(spentPaise),budgetMoney(remaining)]};
+   });
+   await check((s,rows)=>rows.every(row=>{
+    const heading=[...document.querySelectorAll(s+' h2')].find(h=>h.textContent===row.name);
+    const detail=heading?.parentElement?.querySelector('.detail-list');
+    return detail&&JSON.stringify([...detail.querySelectorAll('dd')].map(d=>d.textContent.trim()))===JSON.stringify(row.display)
+     &&detail.textContent.includes(row.overBudget?'Over budget by':'Remaining');
+   }),'rendered exact allocated budget usage and remainder',splitBudgetPanel,expected);
+   const result=await evaluate(async month=>{
+    const response=await fetch('/api/v1/budgets?'+new URLSearchParams({month}));
+    if(response.status!==200) throw new Error('Missing synthetic owner budget response');
+    return response.json();
+   },month);
+   assert.equal(result.month,month);
+   assert.equal(result.allocationAware,true);
+   const selected=[budgetA,budgetB].map(id=>result.items.find(row=>row.categoryId===id));
+   assert.deepEqual(selected.map(({categoryName,limitPaise,spentPaise,remainingPaise,overBudget,version})=>({categoryName,limitPaise,spentPaise,remainingPaise,overBudget,version})),
+    expected.map(({name,limitPaise,spentPaise,remainingPaise,overBudget})=>({categoryName:name,limitPaise,spentPaise,remainingPaise,overBudget,version:1})));
+   return selected;
+  }
+  const cloneA=sameBudgetMonth?103:0,cloneB=sameBudgetMonth?100:0;
+  const beforeBudgetLedger=await splitSnapshot();
+  const budgetBefore=await checkSplitBudgets(budgetMonth,[103+cloneA,100+cloneB],true);
+  assert.deepEqual(await splitSnapshot(),beforeBudgetLedger);
   await nav('/app/transactions','Activity');
   current='M3 split draft real stale version, explicit review and committed replay';
   const unchanged=await splitSnapshot();
@@ -1671,6 +1735,11 @@ try {
   current='M3 allocation-aware report after confirmed replacement';
   const reportReplaced=await checkSplitReport([['Fictional split clone category A','₹2.04',2],['Fictional split clone category B','₹2.02',2]]);
   for(const key of ['incomePaise','expensesPaise','netFlowPaise']) assert.equal(reportReplaced[key],reportBefore[key]);
+  current='M3 allocation-aware budgets after confirmed replacement';
+  const budgetReplaced=await checkSplitBudgets(budgetMonth,[101+cloneA,102+cloneB]);
+  assert.equal(BigInt(budgetReplaced[0].spentPaise)+BigInt(budgetReplaced[1].spentPaise),
+   BigInt(budgetBefore[0].spentPaise)+BigInt(budgetBefore[1].spentPaise));
+  assert.deepEqual(await splitSnapshot(),committedSave);
   await nav('/app/transactions','Activity');
   await panelOpen(fixture.source.notes,false,sourceId);
   await panelExpected(4,true,expectedRows);
@@ -1708,6 +1777,43 @@ try {
   const reportCleared=await checkSplitReport([['Fictional split clone category A','₹3.06',2],['Fictional split clone category B','₹1.00',1]]);
   for(const key of ['incomePaise','expensesPaise','netFlowPaise']) assert.equal(reportCleared[key],reportBefore[key]);
   pass('actual category report reflects split replace and clear with exact per-category contributions and unchanged ledger totals');
+  current='M3 allocation-aware budgets after confirmed clear and reporting exclusion';
+  const budgetCleared=await checkSplitBudgets(budgetMonth,[203+cloneA,cloneB]);
+  assert.equal(BigInt(budgetCleared[0].spentPaise)+BigInt(budgetCleared[1].spentPaise),
+   BigInt(budgetBefore[0].spentPaise)+BigInt(budgetBefore[1].spentPaise));
+  assert.deepEqual(await splitSnapshot(),committedClear);
+  const cloneMonthSpent=sameBudgetMonth?[306,100]:[103,100];
+  const beforeExclusionBudgets=sameBudgetMonth?budgetCleared:await checkSplitBudgets(cloneBudgetMonth,cloneMonthSpent,true);
+  async function setCloneExclusion(excluded,version){
+   return evaluate(async(id,flag,revision)=>{
+    const me=await (await fetch('/api/v1/auth/me')).json();
+    const response=await fetch('/api/v1/transactions/'+id+'/reporting-exclusion',{method:'PATCH',
+     headers:{'Content-Type':'application/json','X-CSRF-Token':me.csrfToken,'Idempotency-Key':crypto.randomUUID()},
+     body:JSON.stringify({excluded:flag,version:revision})});
+    return {status:response.status,body:await response.json()};
+   },result.id,excluded,version);
+  }
+  const excluded=await setCloneExclusion(true,2);
+  assert.deepEqual(excluded,{status:200,body:{excluded:true,version:3,changed:true}});
+  assert.deepEqual(await checkSplitBudgets(cloneBudgetMonth,cloneMonthSpent),beforeExclusionBudgets);
+  assert.deepEqual(await splitSnapshot(),committedClear);
+  const excludedReport=await evaluate(async range=>{
+   const response=await fetch('/api/v1/reports/categories?'+new URLSearchParams(range));
+   if(response.status!==200) throw new Error('Missing report after exclusion');
+   return response.json();
+  },reportRange);
+  assert.equal(excludedReport.expensesPaise,(BigInt(reportCleared.expensesPaise)-203n).toString());
+  assert.deepEqual(excludedReport.reportingExclusions,{count:reportCleared.reportingExclusions.count+1,
+   amountPaise:(BigInt(reportCleared.reportingExclusions.amountPaise)+203n).toString()});
+  const included=await setCloneExclusion(false,3);
+  assert.deepEqual(included,{status:200,body:{excluded:false,version:4,changed:true}});
+  assert.deepEqual(await checkSplitBudgets(cloneBudgetMonth,cloneMonthSpent),beforeExclusionBudgets);
+  const includedReport=await evaluate(async range=>await (await fetch('/api/v1/reports/categories?'+new URLSearchParams(range))).json(),reportRange);
+  assert.deepEqual(includedReport,reportCleared);
+  const excludedCloneSplit=await evaluate(async id=>await (await fetch('/api/v1/transactions/'+id+'/expense-category-split')).json(),result.id);
+  assert.deepEqual(excludedCloneSplit,{...cloned.state,version:4});
+  assert.deepEqual(await splitSnapshot(),committedClear);
+  pass('actual category budgets reflect split replace and clear, no double count or changed balance, and include reporting-excluded split spending');
   await storage();
   await signOut();
   pass('split amount conflict is deterministic; committed lost response retries exact key and copies allocations exactly once');
@@ -1721,6 +1827,15 @@ try {
   },reportRange);
   assert.equal(foreignReport.allocationAware,true);
   assert.equal(foreignReport.groups.some(group=>['Fictional split clone category A','Fictional split clone category B','Fictional panel history A','Fictional panel history B'].includes(group.categoryName)),false);
+  for(const month of new Set([budgetMonth,cloneBudgetMonth])){
+   const foreignBudgets=await evaluate(async m=>{
+    const response=await fetch('/api/v1/budgets?'+new URLSearchParams({month:m}));
+    if(response.status!==200) throw new Error('Missing second synthetic owner budgets');
+    return response.json();
+   },month);
+   assert.equal(foreignBudgets.allocationAware,true);
+   assert.equal(foreignBudgets.items.some(item=>[budgetA,budgetB].includes(item.categoryId)),false);
+  }
   const isolation=await evaluate(async (source,copy,body,note)=>{
    const identity=await (await fetch('/api/v1/auth/me')).json();
    const responses=await Promise.all([source,copy].flatMap(id=>[

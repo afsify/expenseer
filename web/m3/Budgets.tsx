@@ -23,7 +23,7 @@ export function Budgets({ csrf, revision }: { csrf: string; revision: number }) 
 }
 
 function BudgetMonth({ month, csrf, revision }: { month: string; csrf: string; revision: number }) {
-  const budgets = useRequest<{ items: Budget[] }>('/budgets?month=' + encodeURIComponent(month), revision);
+  const budgets = useRequest<{ items: Budget[]; allocationAware?: true }>('/budgets?month=' + encodeURIComponent(month), revision);
   const categories = useRequest<{ items: Category[] }>('/categories', revision);
   const write = useSubmission(csrf);
   if (!budgets.data) return <Status error={budgets.error} retry={budgets.retry} pending="Loading budgets…" />;
@@ -37,6 +37,7 @@ function BudgetMonth({ month, csrf, revision }: { month: string; csrf: string; r
       limit: data.get('limit') }, budgets.retry);
   }
   return <section className="panel field-stack" aria-label="Monthly category budgets">
+    {budgets.data.allocationAware === true && <p>Spending follows expense category allocations, including expenses excluded from category reports.</p>}
     {!items.length && <p>No budgets set for this month.</p>}
     {items.map(item => <div className="field-stack" key={item.categoryId}>
       <h2>{item.categoryName}{item.archived ? ' (archived)' : ''}</h2>
