@@ -333,7 +333,7 @@ test('real paired currency API requires owner, explicit manual confirmation and 
         assert.equal(afterLegacyWrite.json.inrLedger.transactions.find((row:{id:string})=>row.id===legacyPost.json.id).amountMinor,'123');
         assert.deepEqual(afterLegacyWrite.json.foreignTransferRecords,beforeLegacyWrite.json.foreignTransferRecords);
         assert.deepEqual(afterLegacyWrite.json.foreignAccountProjections,beforeLegacyWrite.json.foreignAccountProjections);
-        const voided=await post(first,'/transactions/'+legacyPost.json.id+'/void',{version:legacyPost.json.version});assert.equal(voided.status,200);
+        const voided=await post(first,'/transactions/'+legacyPost.json.id+'/void',{version:legacyPost.json.version,confirm:true});assert.equal(voided.status,200);
         const baseExport=await request(v3,first);
         assert.equal(baseExport.status,200);
         assert.notEqual(baseExport.json.inrLedger.transactions.find((row:{id:string})=>row.id===legacyPost.json.id).voidedAt,null);

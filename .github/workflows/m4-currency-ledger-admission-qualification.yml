@@ -30,7 +30,7 @@ jobs:
           printf '%s  %s\n' '734c7aa5c32a2af0b711a238bfa7753f42801447197a1ac3fe851545d224956f' server/m4/legacy-mutation-admission.ts | sha256sum --check --status
           printf '%s  %s\n' '843defd9390d9149c1e84aaeff2f2015af0bf044aa9fe7da3668b8a026f9c314' server/model.ts | sha256sum --check --status
           printf '%s  %s\n' 'c9152db47440beb52f82b5526c4126f4a11c1a7eabeac39b62baab1b835b3132' tests/m2-integration.test.ts | sha256sum --check --status
-          printf '%s  %s\n' '32395ce9f0d4de186940c174cd48ac1c0f318f98af6ec1e51f8c311579e277a1' tests/m4-real-currency-transfer-api-postgres.test.ts | sha256sum --check --status
+          printf '%s  %s\n' 'a0754475cbae2f29d25cc0c8f79c87f39e78e80b1dd63935c89386efa1edaa12' tests/m4-real-currency-transfer-api-postgres.test.ts | sha256sum --check --status
           printf '%s  %s\n' 'b57edf75cc63be73e21423df0082a1124609967c8a549287954ef8afafee775a' web/api.ts | sha256sum --check --status
           test "$(git hash-object server/start.ts)" = ea90a00ec6a1d7e5fb8712e247e1a5aebcee1ab8
           test "$(git hash-object server/config.ts)" = 687f24c4558545e649bc28fea1ff4818ce1e352d
