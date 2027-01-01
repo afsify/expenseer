@@ -15,6 +15,7 @@ export async function foreignCurrencyTableExists(client: PoolClient): Promise<bo
 }
 
 export async function requireLegacyCurrencyExport(client: PoolClient, workspaceId: string): Promise<void> {
+  await requireNoManualDebtFixture(client, workspaceId);
   if (!await foreignCurrencyTableExists(client)) return;
   const result = await client.query<{ present: boolean }>(`SELECT EXISTS (SELECT 1 FROM public.foreign_currency_accounts
     WHERE workspace_id=$1) AS present`, [workspaceId]);
@@ -22,4 +23,22 @@ export async function requireLegacyCurrencyExport(client: PoolClient, workspaceI
     throw new HttpError(422, 'currency_export_required',
       'This workspace contains foreign currency accounts. A complete currency-aware export is required.');
   }
+}
+
+/** Only an isolated test fixture can currently create debt rows. Until a
+ * coordinated complete personal export exists, never present an older
+ * personal file as complete for a workspace containing those records.
+ * Ordinary deployments have no fixture relation; missing/partial schemas
+ * and denied queries must not be confused with an empty existing fixture. */
+export async function requireNoManualDebtFixture(client:PoolClient,workspaceId:string):Promise<void>{
+  const {rows}=await client.query<{debts:boolean;repayments:boolean}>(`SELECT
+    pg_catalog.to_regclass('expenseer_debt_fixture.debts') IS NOT NULL AS debts,
+    pg_catalog.to_regclass('expenseer_debt_fixture.repayments') IS NOT NULL AS repayments`);
+  if(rows.length!==1||typeof rows[0].debts!=='boolean'||typeof rows[0].repayments!=='boolean'||rows[0].debts!==rows[0].repayments)
+    throw new HttpError(422,'export_snapshot_unavailable','A complete personal export is unavailable.');
+  if(!rows[0].debts)return;
+  const present=await client.query<{present:boolean}>(`SELECT EXISTS(SELECT 1 FROM expenseer_debt_fixture.debts WHERE workspace_id=$1)
+    OR EXISTS(SELECT 1 FROM expenseer_debt_fixture.repayments WHERE workspace_id=$1) AS present`,[workspaceId]);
+  if(present.rows.length!==1||present.rows[0].present!==false)
+    throw new HttpError(422,'debt_export_required','This workspace contains manual debt fixture records. No complete personal export is available.');
 }

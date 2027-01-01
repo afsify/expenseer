@@ -1,0 +1,114 @@
+import type { Pool, PoolClient } from 'pg';
+import { z } from 'zod';
+import { MAX_PAISE, parseRupees, rupeeInput, validLedgerDate } from '../../shared/money.ts';
+import { summarizeManualDebt } from '../../shared/m4/manual-debt.ts';
+import { inTransaction } from '../db.ts';
+import { check, conflict, HttpError, missing } from '../error.ts';
+import type { Scope } from '../model.ts';
+
+const id=z.uuid().transform(value=>value.toLowerCase());
+const date=z.string().length(10).refine(value=>validLedgerDate(value+'T00:00:00Z'));
+const amount=z.string().max(17).refine(value=>{try{return !value.startsWith('-')&&parseRupees(value)>=0n;}catch{return false;}});
+const scopeInput=z.strictObject({workspaceId:id,userId:id});
+const debtInput=z.strictObject({id,label:z.string().trim().min(1).max(80).refine(value=>[...value].every(c=>c.codePointAt(0)!>=32&&c.codePointAt(0)!==127)),openingDate:date,openingPrincipal:amount});
+const repaymentInput=z.strictObject({id,debtId:id,date,principal:amount,interestAndFees:amount});
+type Debt={id:string;label:string;openingDate:string;openingPrincipalPaise:string};
+type Repayment={id:string;debtId:string;date:string;principalPaise:string;interestAndFeesPaise:string};
+const debtFields='id,label,opening_date::text AS "openingDate",opening_principal_paise::text AS "openingPrincipalPaise"';
+const repaymentFields='id,debt_id AS "debtId",repayment_date::text AS date,principal_paise::text AS "principalPaise",cost_paise::text AS "interestAndFeesPaise"';
+const maxDebts=100,maxRepayments=1000,maxBytes=2*1024*1024;
+function unavailable():never {throw new HttpError(422,'debt_fixture_unavailable','A complete manual debt fixture snapshot is unavailable.');}
+function requireProcess(){
+  if(process.env.CI!=='true'||process.env.GITHUB_ACTIONS!=='true'||process.env.GITHUB_REF_TYPE!=='branch'
+    ||process.env.GITHUB_REF!=='refs/heads/m4-manual-debt-storage-qualification'||process.env.EXPENSEER_CI_M4_DEBT_FIXTURE!=='1'
+    ||process.platform!=='linux'||process.getuid?.()===0) throw new Error('Manual debt fixture unavailable.');
+}
+async function requireDatabase(client:PoolClient){
+  const identity=await client.query(`SELECT 1 WHERE current_database()='expenseer_test' AND current_user='expenseer_test'
+    AND session_user=current_user AND inet_server_addr()=inet '127.0.0.1' AND inet_server_port()=55432
+    AND NOT has_database_privilege(current_user,'expenseer_dev','CONNECT') AND NOT (SELECT rolsuper FROM pg_roles WHERE rolname=current_user)`);
+  if(identity.rowCount!==1) throw new Error('Manual debt fixture unavailable.');
+}
+async function snapshot(client:PoolClient,scope:Scope){
+  const debts=(await client.query<Debt>(`SELECT ${debtFields} FROM expenseer_debt_fixture.debts
+    WHERE workspace_id=$1 AND owner_user_id=$2 ORDER BY id LIMIT $3`,[scope.workspaceId,scope.userId,maxDebts+1])).rows;
+  const repayments=(await client.query<Repayment>(`SELECT ${repaymentFields} FROM expenseer_debt_fixture.repayments
+    WHERE workspace_id=$1 AND owner_user_id=$2 ORDER BY debt_id,repayment_date,id LIMIT $3`,[scope.workspaceId,scope.userId,maxRepayments+1])).rows;
+  const counts=(await client.query<{debts:string;repayments:string}>(`SELECT
+    (SELECT count(*) FROM expenseer_debt_fixture.debts WHERE workspace_id=$1)::text AS debts,
+    (SELECT count(*) FROM expenseer_debt_fixture.repayments WHERE workspace_id=$1)::text AS repayments`,[scope.workspaceId])).rows;
+  if(debts.length>maxDebts||repayments.length>maxRepayments||counts.length!==1||counts[0].debts!==String(debts.length)
+    ||counts[0].repayments!==String(repayments.length)||new Set(debts.map(d=>d.id)).size!==debts.length
+    ||new Set(repayments.map(r=>r.id)).size!==repayments.length) unavailable();
+  const known=new Set(debts.map(d=>d.id)); if(repayments.some(r=>!known.has(r.debtId))) unavailable();
+  try{
+    const projections=debts.map(d=>{
+      const rows=repayments.filter(r=>r.debtId===d.id);
+      const asOf=rows.reduce((a,r)=>a>r.date?a:r.date,d.openingDate);
+      return summarizeManualDebt(scope,{asOf,debt:{...scope,id:d.id,openingDate:d.openingDate,openingPrincipal:rupeeInput(d.openingPrincipalPaise)},
+        repayments:rows.map(r=>({...scope,id:r.id,debtId:r.debtId,date:r.date,principal:rupeeInput(r.principalPaise),interestAndFees:rupeeInput(r.interestAndFeesPaise)}))});
+    });
+    const document={format:'manual-debt-fixture-v1',fixtureOnly:true,currencyCode:'INR',minorDigits:2,debts,repayments,projections};
+    const body=JSON.stringify(document,null,2)+'\n'; if(Buffer.byteLength(body,'utf8')>maxBytes) unavailable();
+    return {document,body};
+  }catch{unavailable();}
+}
+/** Synthetic storage only, no route/startup/provisioner grants. Full isolated fixture export, never an app backup.
+ * Server-authenticated scope remains a prerequisite for future real use. The DB role is test owner, not a production runtime. */
+export function manualDebtFixture(pool:Pool){
+  requireProcess();
+  async function scoped<T>(raw:Scope,readOnly:boolean,run:(client:PoolClient,scope:Scope)=>Promise<T>){
+    requireProcess();
+    const scope=check(scopeInput,raw);
+    return inTransaction(pool,async client=>{
+      await requireDatabase(client);
+      if(!readOnly) await client.query("SELECT pg_advisory_xact_lock(hashtextextended('expenseer:manual-debt-fixture:v1:' || ($1::uuid)::text,0))",[scope.workspaceId]);
+      const allowed=await client.query(`SELECT 1 FROM public.memberships m JOIN public.users u ON u.id=m.user_id AND u.verified_at IS NOT NULL
+        JOIN public.subscriptions s ON s.workspace_id=m.workspace_id AND s.plan_code='free' AND s.status='active'
+        WHERE m.workspace_id=$1 AND m.user_id=$2 AND m.role='owner' AND right(u.email,13)='@example.test'
+        AND NOT EXISTS(SELECT 1 FROM public.operational_admins a WHERE a.user_id=m.user_id)`
+        +(readOnly?'':' FOR SHARE OF m,u,s'),[scope.workspaceId,scope.userId]);
+      if(allowed.rowCount!==1) missing('Manual debt fixture');
+      return run(client,scope);
+    },readOnly);
+  }
+  return {
+    create(raw:Scope,input:unknown){
+      const item=check(debtInput,input); const principal=parseRupees(item.openingPrincipal);
+      if(principal===0n) throw new HttpError(400,'invalid_input','Opening principal must be positive.');
+      return scoped(raw,false,async(client,scope)=>{
+        const before=await snapshot(client,scope);
+        const prior=before.document.debts.find(d=>d.id===item.id);
+        const next={id:item.id,label:item.label,openingDate:item.openingDate,openingPrincipalPaise:principal.toString()};
+        if(prior){
+          if(prior.label!==next.label||prior.openingDate!==next.openingDate||prior.openingPrincipalPaise!==next.openingPrincipalPaise) conflict('idempotency_mismatch','Debt key already belongs to a different record.');
+          return prior;
+        }
+        if(before.document.debts.length>=maxDebts) unavailable();
+        const {rows:[created]}=await client.query<Debt>(`INSERT INTO expenseer_debt_fixture.debts(workspace_id,owner_user_id,id,label,opening_date,opening_principal_paise)
+          VALUES($1,$2,$3,$4,$5,$6) RETURNING ${debtFields}`,[scope.workspaceId,scope.userId,item.id,item.label,item.openingDate,principal.toString()]);
+        await snapshot(client,scope); return created;
+      });
+    },
+    repay(raw:Scope,input:unknown){
+      const item=check(repaymentInput,input),principal=parseRupees(item.principal),cost=parseRupees(item.interestAndFees);
+      if(principal+cost===0n||principal+cost>MAX_PAISE) throw new HttpError(400,'invalid_input','Recorded repayment must be positive and bounded.');
+      return scoped(raw,false,async(client,scope)=>{
+        const before=await snapshot(client,scope);
+        if(!before.document.debts.some(d=>d.id===item.debtId)) missing('Manual debt fixture');
+        const prior=before.document.repayments.find(r=>r.id===item.id);
+        const next={id:item.id,debtId:item.debtId,date:item.date,principalPaise:principal.toString(),interestAndFeesPaise:cost.toString()};
+        if(prior){
+          if(prior.debtId!==next.debtId||prior.date!==next.date||prior.principalPaise!==next.principalPaise||prior.interestAndFeesPaise!==next.interestAndFeesPaise)
+            conflict('idempotency_mismatch','Repayment key already belongs to a different record.');
+          return prior;
+        }
+        if(before.document.repayments.length>=maxRepayments) unavailable();
+        const {rows:[created]}=await client.query<Repayment>(`INSERT INTO expenseer_debt_fixture.repayments(workspace_id,owner_user_id,debt_id,id,repayment_date,principal_paise,cost_paise)
+          VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING ${repaymentFields}`,[scope.workspaceId,scope.userId,item.debtId,item.id,item.date,principal.toString(),cost.toString()]);
+        await snapshot(client,scope); return created; // overpayment, invalid date or export bound rolls back before reply
+      });
+    },
+    exportJson(raw:Scope){return scoped(raw,true,async(client,scope)=>(await snapshot(client,scope)).body);},
+  };
+}
