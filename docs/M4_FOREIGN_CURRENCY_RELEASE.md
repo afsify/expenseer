@@ -132,7 +132,8 @@ This is a separate staged schema, outside automatic migrations. It preserves
 an initially empty `foreign_currency_transfer_release_permits` relation;
 a matching owner/workspace v2 account permit is required before a separate
 `personal-currency-v3` permit can exist. No normal application or startup
-caller provisions permits, applies 014, or exposes the new service.
+caller provisions permits or applies 014. The new service is reachable only
+from a separate strict disposable HTTP qualification gate.
 
 A transfer record captures two existing, different-currency, active foreign
 accounts, positive manually entered source and confirmed target, the exact
@@ -171,7 +172,8 @@ recorded transfer legs for exactly one account, owner, currency and precision;
 no mixed total or bank/current balance is calculated. All amounts are exact
 strings; name/note text remains inert JSON. The v3 download uses one read-only
 repeatable-read snapshot, and both exports stay bounded and fail closed.
-No route or UI serves v3 yet; it is not an importer or full application backup.
+A strict disposable API qualification can serve v3; no ordinary or hosted
+route or Settings UI serves v3 yet. It is not an importer or full application backup.
 
 Prospective 014 rollback locks the new tables and refuses if any permit or
 record exists, drops only empty 014 objects without CASCADE, and preserves
@@ -179,3 +181,37 @@ record exists, drops only empty 014 objects without CASCADE, and preserves
 isolation, exact rate/rounding, atomic retry/rollback, immutable DML, export
 version boundary and segregated projections. Never apply these scripts to
 actual financial data as part of qualification.
+
+## Prospective paired record HTTP rehearsal
+
+Only the isolated `m4-real-currency-transfer-api-qualification` branch,
+CI markers, explicit `realCurrencyReleaseFixture` **and**
+`realCurrencyTransferReleaseFixture` options, verified disposable database
+identity, loopback socket and synthetic authenticated owner with both permits
+expose these endpoints. Neither normal start/config nor hosted runtime passes
+the options. 013 and 014 are explicitly applied by disposable CI only.
+
+- `POST /api/v1/foreign-transfers/quote`: owner-scoped read-only exact manual
+  quote (CSRF/origin required), active distinct real currency accounts, positive
+  source and nonzero target; `previewOnly: true`, no record written.
+- `POST /api/v1/foreign-transfers`: explicitly confirmed exact target, manual
+  rate, source amount and occurred timestamp, with UUID Idempotency-Key.
+  Recalculate target on the server and require exact confirmation; no stale
+  quote or mismatched confirmation can create a record. Matching same-key
+  requests replay the immutable record. This is accounting, not funds movement.
+- `GET /api/v1/foreign-transfers` and `GET /api/v1/foreign-transfers/:id`:
+  complete bounded owner-scoped records/projections or specific record.
+- `GET /api/v1/exports/personal-currency-v3.json`: complete v3 JSON attachment,
+  private no-store response, exact local record references and minor strings.
+
+The server emits `realCurrencyTransferRecords` and `realCurrencyExportV3`
+only for a matching v3 owner. It suppresses the existing v2-only Settings
+marker and legacy download markers for that owner in this rehearsal until
+v3 UI exists, so an old panel cannot falsely present an incomplete export.
+The previous v2 API remains unchanged for workspaces without pair rows;
+its download and new account admission fail closed once pairs exist. Existing
+legacy CSV/XLSX guards remain authoritative. Users with only v2 permits retain
+the former v2 route/marker behavior and cannot read or write v3 records.
+A later coordinated v3 UI/account-creation release must implement v3 admission
+for any additional accounts after a pair exists. No INR-to-foreign posting or
+live FX API is added.

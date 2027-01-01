@@ -8,7 +8,8 @@ import type { Scope } from '../model.ts';
 import { identifier } from '../validation.ts';
 import { readCurrencyBaseSnapshot } from './personal-currency-export.ts';
 
-const contract = 'personal-currency-v3';
+export const personalCurrencyV3Contract = 'personal-currency-v3';
+const contract = personalCurrencyV3Contract;
 const maxPairs = 1000;
 const maxBytes = 32 * 1024 * 1024;
 const scopeInput = z.strictObject({ workspaceId: identifier, userId: identifier });
@@ -19,6 +20,8 @@ const requestInput = z.strictObject({
   rateTargetMajorPerSourceMajor: z.string().max(22),
   occurredAt: z.string().refine(validLedgerDate).transform(value => new Date(value).toISOString()),
 });
+export const foreignCurrencyTransferBody = requestInput.omit({ id: true });
+export const foreignCurrencyQuoteBody = requestInput.pick({ sourceId: true, targetId: true, sourceAmount: true, rateTargetMajorPerSourceMajor: true });
 const currency = z.enum(['AED','EUR','GBP','JPY','KWD','USD']);
 const precision = { AED:2, EUR:2, GBP:2, JPY:0, KWD:3, USD:2 } as const;
 const digits = z.union([z.literal(0),z.literal(2),z.literal(3)]);
@@ -120,6 +123,30 @@ export function foreignCurrencyTransferRecords(pool:Pool,
     },readOnly);
   }
   return {
+    async available(raw:Scope): Promise<boolean> {
+      try { return await scoped(raw,true,async()=>true); }
+      catch(error) { if(error instanceof HttpError&&error.status===404) return false; throw error; }
+    },
+    quote(raw:Scope,input:unknown) {
+      return scoped(raw,true,async(client,scope)=>{
+        const item=check(foreignCurrencyQuoteBody,input);
+        if(item.sourceId===item.targetId) throw new HttpError(400,'invalid_input','Choose two different foreign accounts.');
+        const {rows}=await client.query<Unit>(`SELECT id,currency_code AS "currencyCode",minor_digits AS "minorDigits",archived_at AS "archivedAt"
+          FROM public.foreign_currency_accounts WHERE workspace_id=$1 AND owner_user_id=$2
+          AND id=ANY($3::uuid[]) ORDER BY id`,[scope.workspaceId,scope.userId,[item.sourceId,item.targetId]]);
+        const source=rows.find(row=>row.id===item.sourceId),target=rows.find(row=>row.id===item.targetId);
+        if(!source||!target) missing('Foreign currency account');
+        if(source.currencyCode===target.currencyCode) throw new HttpError(400,'currency_mismatch','Choose accounts with different currency codes.');
+        if(source.archivedAt||target.archivedAt) conflict('archived_account','Choose two active foreign accounts.');
+        try {
+          const preview=previewManualFx({sourceAmount:item.sourceAmount,sourceDigits:source.minorDigits,targetDigits:target.minorDigits,
+            rateTargetMajorPerSourceMajor:item.rateTargetMajorPerSourceMajor});
+          if(BigInt(preview.sourceMinor)<=0n||BigInt(preview.targetMinor)<=0n) throw new RangeError();
+          return {...preview,sourceId:source.id,targetId:target.id,sourceCurrency:source.currencyCode,targetCurrency:target.currencyCode,
+            previewOnly:true as const};
+        } catch { throw new HttpError(400,'invalid_fx_quote','Enter a positive source amount and a valid manual exchange rate.'); }
+      });
+    },
     record(raw:Scope,input:unknown) {
       return scoped(raw,false,async(client,scope)=>{
         const item=check(requestInput,input);

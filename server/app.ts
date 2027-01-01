@@ -44,16 +44,17 @@ import { foreignAccountDrafts, foreignAccountDraftBody } from './m4/foreign-acco
 import { foreignTransferDrafts, foreignTransferDraftBody } from './m4/foreign-transfer-drafts.ts';
 import { foreignCurrencyAccounts, foreignCurrencyAccountBody } from './m4/foreign-currency-accounts.ts';
 import { personalCurrencyExportContract, personalCurrencyExportMime, readPersonalCurrencyJson } from './m4/personal-currency-export.ts';
+import { foreignCurrencyTransferRecords, foreignCurrencyTransferBody, foreignCurrencyQuoteBody, personalCurrencyV3Contract } from './m4/foreign-currency-transfers.ts';
 
 type Options = { pool: Pool; origin: string; localTest: boolean; staticDirectory?: string; hostedIngressToken?: string;
   enableCsvImport?: boolean; enableCategoryReports?: boolean; enableReconciliation?: boolean; enablePersonalCsv?: boolean;
-  enableLabels?: boolean; enableBudgets?: boolean; enableGoals?: boolean; enablePlannedPayments?: boolean; enableRecurringReminders?: boolean; enableTransactionTemplates?: boolean; enableExpenseForecast?: boolean; enableSavedHistoryFilters?: boolean; enableCategoryRules?: boolean; enableBulkExpenseCategory?: boolean; enableReportingExclusions?: boolean; expenseSplitFixture?: 'synthetic-only'; foreignAccountDraftFixture?: 'synthetic-only'; foreignTransferDraftFixture?: 'synthetic-only'; realCurrencyReleaseFixture?: 'synthetic-only' };
+  enableLabels?: boolean; enableBudgets?: boolean; enableGoals?: boolean; enablePlannedPayments?: boolean; enableRecurringReminders?: boolean; enableTransactionTemplates?: boolean; enableExpenseForecast?: boolean; enableSavedHistoryFilters?: boolean; enableCategoryRules?: boolean; enableBulkExpenseCategory?: boolean; enableReportingExclusions?: boolean; expenseSplitFixture?: 'synthetic-only'; foreignAccountDraftFixture?: 'synthetic-only'; foreignTransferDraftFixture?: 'synthetic-only'; realCurrencyReleaseFixture?: 'synthetic-only'; realCurrencyTransferReleaseFixture?: 'synthetic-only' };
 type State = { session?: Session; token?: string; scope?: Scope };
 type Res = Response<unknown, State>;
 const unsafe = (method: string) => !['GET', 'HEAD', 'OPTIONS'].includes(method);
 export function createApp({ pool, origin, localTest, staticDirectory, hostedIngressToken,
   enableCsvImport = false, enableCategoryReports = false, enableReconciliation = false, enablePersonalCsv = false,
-  enableLabels = false, enableBudgets = false, enableGoals = false, enablePlannedPayments = false, enableRecurringReminders = false, enableTransactionTemplates = false, enableExpenseForecast = false, enableSavedHistoryFilters = false, enableCategoryRules = false, enableBulkExpenseCategory = false, enableReportingExclusions = false, expenseSplitFixture, foreignAccountDraftFixture, foreignTransferDraftFixture, realCurrencyReleaseFixture }: Options) {
+  enableLabels = false, enableBudgets = false, enableGoals = false, enablePlannedPayments = false, enableRecurringReminders = false, enableTransactionTemplates = false, enableExpenseForecast = false, enableSavedHistoryFilters = false, enableCategoryRules = false, enableBulkExpenseCategory = false, enableReportingExclusions = false, expenseSplitFixture, foreignAccountDraftFixture, foreignTransferDraftFixture, realCurrencyReleaseFixture, realCurrencyTransferReleaseFixture }: Options) {
   const app = express();
   const api = express.Router();
   const auth = express.Router();
@@ -76,10 +77,15 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
     && origin === 'http://127.0.0.1:4173'
     && process.env.CI === 'true' && process.env.GITHUB_ACTIONS === 'true'
     && process.env.GITHUB_REF_TYPE === 'branch'
-    && ['refs/heads/m4-real-currency-api-qualification','refs/heads/m4-real-currency-ui-qualification'].includes(process.env.GITHUB_REF ?? '')
+    && ['refs/heads/m4-real-currency-api-qualification','refs/heads/m4-real-currency-ui-qualification','refs/heads/m4-real-currency-transfer-api-qualification'].includes(process.env.GITHUB_REF ?? '')
     && process.env.EXPENSEER_CI_M4_REAL_CURRENCY_API === '1'
     ? { enabled: true, exportContract: personalCurrencyExportContract } : null;
   const realAccounts = m4Release ? foreignCurrencyAccounts(pool, m4Release) : null;
+  const m4TransferRelease = m4Release && realCurrencyTransferReleaseFixture === 'synthetic-only'
+    && process.env.GITHUB_REF === 'refs/heads/m4-real-currency-transfer-api-qualification'
+    && process.env.EXPENSEER_CI_M4_REAL_TRANSFER_API === '1'
+    ? { enabled: true, exportContract: personalCurrencyV3Contract } : null;
+  const realTransfers = m4TransferRelease ? foreignCurrencyTransferRecords(pool, m4TransferRelease) : null;
   async function realCurrencyFixtureIdentity(req: Request, owner: Scope): Promise<boolean> {
     if (!realAccounts || req.socket.remoteAddress !== '127.0.0.1') return false;
     const identity = await pool.query(`SELECT 1 FROM public.users u JOIN pg_catalog.pg_roles r ON r.rolname=current_user
@@ -223,13 +229,18 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
     const realCurrencyOwner = realAccounts && workspaceId && !isAdmin && plan === 'free'
       && await realCurrencyFixtureIdentity(req, { workspaceId, userId })
       && await realAccounts.available({ workspaceId, userId });
+    const realTransferOwner = realCurrencyOwner && realTransfers && workspaceId
+      && await realTransfers.available({ workspaceId, userId });
     const features = {
-      ...(realCurrencyOwner ? { realCurrencyAccounts: true } : {}),
+      // The previous Settings UI speaks v2 only. The separate v3 marker is
+      // available to future UI; do not advertise an incomplete legacy download.
+      ...(realCurrencyOwner && !realTransferOwner ? { realCurrencyAccounts: true } : {}),
+      ...(realTransferOwner ? { realCurrencyTransferRecords: true, realCurrencyExportV3: true } : {}),
       ...(!hosted && enableReconciliation && workspaceId && !isAdmin && plan === 'free' ? { reconciliation: true } : {}),
       ...(m4Transfers && req.socket.remoteAddress === '127.0.0.1' && workspaceId && !isAdmin && plan === 'free' ? { foreignTransferDrafts: true } : {}),
       ...(m4Drafts && req.socket.remoteAddress === '127.0.0.1' && workspaceId && !isAdmin && plan === 'free' ? { foreignAccountDrafts: true } : {}),
-      ...(!hosted && enablePersonalCsv && workspaceId && !isAdmin && plan === 'free' ? { personalCsv: true } : {}),
-      ...(protectFixtureSplits && req.socket.remoteAddress === '127.0.0.1' && workspaceId && !isAdmin && plan === 'free' ? { personalXlsx: true } : {}),
+      ...(!hosted && enablePersonalCsv && workspaceId && !isAdmin && plan === 'free' && !realTransferOwner ? { personalCsv: true } : {}),
+      ...(protectFixtureSplits && req.socket.remoteAddress === '127.0.0.1' && workspaceId && !isAdmin && plan === 'free' && !realTransferOwner ? { personalXlsx: true } : {}),
       ...(!hosted && enableLabels && workspaceId && !isAdmin && plan === 'free' ? { labels: true } : {}),
       ...(!hosted && enableBudgets && workspaceId && !isAdmin && plan === 'free' ? { budgets: true } : {}),
       ...(!hosted && localTest && enableGoals && workspaceId && !isAdmin && plan === 'free' ? { goals: true } : {}),
@@ -309,6 +320,32 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
       res.set({ 'Content-Type': personalCurrencyExportMime,
         'Content-Disposition': 'attachment; filename="expenseer-personal-currency-v2.json"' }).send(body);
     });
+    if (realTransfers) {
+      privateApi.get('/foreign-transfers', async (req, res: Res) => {
+        await requireRealCurrencyRequest(req, res);
+        res.json(await realTransfers.overview(scope(res)));
+      });
+      privateApi.get('/foreign-transfers/:id', async (req, res: Res) => {
+        await requireRealCurrencyRequest(req, res);
+        res.json(await realTransfers.read(scope(res), id(req)));
+      });
+      privateApi.post('/foreign-transfers/quote', async (req, res: Res) => {
+        await requireRealCurrencyRequest(req, res);
+        res.json(await realTransfers.quote(scope(res), check(foreignCurrencyQuoteBody, req.body)));
+      });
+      privateApi.post('/foreign-transfers', async (req, res: Res) => {
+        await requireRealCurrencyRequest(req, res);
+        const input = check(foreignCurrencyTransferBody, req.body);
+        const key = check(schema.identifier, req.get('Idempotency-Key'));
+        res.status(201).json(await realTransfers.record(scope(res), { ...input, id: key }));
+      });
+      privateApi.get('/exports/personal-currency-v3.json', async (req, res: Res) => {
+        await requireRealCurrencyRequest(req, res);
+        const body = await realTransfers.exportJson(scope(res));
+        res.set({ 'Content-Type': personalCurrencyExportMime,
+          'Content-Disposition': 'attachment; filename="expenseer-personal-currency-v3.json"' }).send(body);
+      });
+    }
   }
 
   if (m4Drafts) {
