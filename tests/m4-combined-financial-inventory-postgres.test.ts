@@ -1,0 +1,143 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import test from 'node:test';
+import { register,consumeToken } from '../server/auth.ts';
+import { localDatabaseUrl } from '../server/config.ts';
+import { database,inTransaction } from '../server/db.ts';
+import { migrate } from '../server/migrate.ts';
+import { createAccount,categories } from '../server/model.ts';
+import type { Scope } from '../server/model.ts';
+import { createTransaction } from '../server/ledger.ts';
+import { readPersonalCsv } from '../server/m2/personal-export.ts';
+import { readPersonalXlsx } from '../server/m3/personal-xlsx.ts';
+import { readPersonalCurrencyJson } from '../server/m4/personal-currency-export.ts';
+import { foreignCurrencyAccounts } from '../server/m4/foreign-currency-accounts.ts';
+import { foreignCurrencyTransferRecords } from '../server/m4/foreign-currency-transfers.ts';
+import { requireLegacyCurrencyExport } from '../server/m4/currency-export-guard.ts';
+import { readCombinedCandidate,readCombinedCandidateInSnapshot,probeCombinedInventoryInSnapshot } from '../server/m4/combined-financial-inventory-fixture.ts';
+import type { PoolClient } from 'pg';
+
+test('combined financial inventory uses one independent disposable read-only workspace snapshot',async()=>{
+  assert.equal(process.env.CI,'true');assert.equal(process.env.GITHUB_ACTIONS,'true');assert.equal(process.env.GITHUB_REF_TYPE,'branch');
+  assert.equal(process.env.GITHUB_REF,'refs/heads/m4-combined-financial-v4-inventory-qualification');
+  assert.equal(process.env.EXPENSEER_CI_M4_COMBINED_INVENTORY,'1');
+  const url=localDatabaseUrl(process.env.TEST_DATABASE_URL,'expenseer_test'),target=new URL(url);
+  assert.equal(target.hostname,'127.0.0.1');assert.equal(target.port,'55432');assert.equal(target.username,'expenseer_test');assert.match(target.password,/^[A-F0-9]{48}$/);
+  const pool=database(url);
+  try{
+    const identity=await pool.query(`SELECT current_database() AS database,current_user AS role,host(inet_server_addr()) AS host,
+      inet_server_port() AS port,has_database_privilege(current_user,'expenseer_dev','CONNECT') AS dev_connect`);
+    assert.deepEqual(identity.rows,[{database:'expenseer_test',role:'expenseer_test',host:'127.0.0.1',port:55432,dev_connect:false}]);
+    assert.equal((await migrate(pool)).length,12);
+    async function owner():Promise<Scope>{
+      const email='m4-combined-inventory-'+randomUUID()+'@example.test';
+      const issued=await register(pool,{email,password:randomUUID(),name:'Fictional inventory owner'},true);
+      assert.ok(issued.localToken);await consumeToken(pool,'verify',issued.localToken);
+      const {rows}=await pool.query<Scope>(`SELECT m.workspace_id AS "workspaceId",m.user_id AS "userId" FROM public.memberships m JOIN public.users u ON u.id=m.user_id
+        WHERE u.email=$1 AND u.verified_at IS NOT NULL AND m.role='owner'`,[email]);
+      assert.equal(rows.length,1);return rows[0];
+    }
+    const ledgerOwner=await owner(),debtOwner=await owner(),investmentOwner=await owner(),cardOwner=await owner(),fxOwner=await owner(),empty=await owner(),denied=await owner();
+    const beforeSchemas=await readPersonalCsv(pool,empty);
+    await assert.rejects(readCombinedCandidate(pool,empty),{code:'combined_candidate_unavailable'});
+    for(const rel of ['manual-debt-fixture.sql','manual-investment-fixture.sql','manual-card-fixture.sql','release/013_foreign_currency_accounts.up.sql','release/014_foreign_currency_transfers.up.sql']){
+      const ddl=await readFile(new URL('../server/m4/'+rel,import.meta.url),'utf8');await inTransaction(pool,async c=>{await c.query(ddl);});
+      if(rel!=='release/014_foreign_currency_transfers.up.sql')await assert.rejects(readCombinedCandidate(pool,empty),{code:'combined_candidate_unavailable'});
+    }
+    assert.equal(await readPersonalCsv(pool,empty),beforeSchemas);
+    const cfg=process.env.EXPENSEER_CI_M4_COMBINED_INVENTORY;delete process.env.EXPENSEER_CI_M4_COMBINED_INVENTORY;
+    try{assert.throws(()=>readCombinedCandidate(pool,empty),/Disposable combined inventory qualification required/);}finally{process.env.EXPENSEER_CI_M4_COMBINED_INVENTORY=cfg;}
+    await assert.rejects(inTransaction(pool,c=>readCombinedCandidateInSnapshot(c,empty)),/Disposable read-only repeatable snapshot required/);
+    await assert.rejects(readCombinedCandidate(pool,{workspaceId:empty.workspaceId,userId:ledgerOwner.userId}),{code:'not_found'});
+    await pool.query('UPDATE public.users SET email=$1 WHERE id=$2',['fixture-denied-'+randomUUID()+'@example.invalid',denied.userId]);
+    await assert.rejects(readCombinedCandidate(pool,denied),{code:'not_found'});
+    const makeAccount=(s:Scope,name:string,kind:'cash'|'credit_card',opening:string)=>inTransaction(pool,c=>createAccount(c,s.workspaceId,{name,kind,opening}));
+    const cash=await makeAccount(ledgerOwner,'Fictional cash','cash','100.00'),card=await makeAccount(ledgerOwner,'Fictional card','credit_card','-50.00');
+    const category=(await categories(pool,ledgerOwner.workspaceId)).find(c=>c.kind==='expense')!;
+    assert.ok(category);
+    const tx=await inTransaction(pool,c=>createTransaction(c,ledgerOwner.workspaceId,{kind:'transfer',accountId:cash.id,destinationId:card.id,amount:'10.01',occurredAt:'2026-08-01T00:00:00.000Z',notes:'Fictional transfer'}));
+    const spent=await inTransaction(pool,c=>createTransaction(c,ledgerOwner.workspaceId,{kind:'expense',accountId:card.id,categoryId:category.id,amount:'2.00',occurredAt:'2026-08-02T00:00:00.000Z',notes:'Fictional expense'}));
+    assert.ok(tx.id&&spent.id);
+    // Existing services are not enabled for this branch. Only explicit
+    // disposable test seeding, one mutually exclusive domain per owner,
+    // using the unchanged shared lock and all-domain empty guard before insert.
+    async function seedStandalone(s:Scope,write:(c:PoolClient)=>Promise<void>){
+      return inTransaction(pool,async c=>{
+        await c.query("SELECT pg_advisory_xact_lock(hashtextextended('expenseer:workspace-mutation:v1:' || ($1::uuid)::text,0))",[s.workspaceId]);
+        await requireLegacyCurrencyExport(c,s.workspaceId);
+        await write(c);
+      });
+    }
+    const debtId=randomUUID();
+    await seedStandalone(debtOwner,async c=>{
+      await c.query(`INSERT INTO expenseer_debt_fixture.debts(workspace_id,owner_user_id,id,label,opening_date,opening_principal_paise) VALUES($1,$2,$3,'Fictional principal','2026-08-01',10003)`,[debtOwner.workspaceId,debtOwner.userId,debtId]);
+      await c.query(`INSERT INTO expenseer_debt_fixture.repayments(workspace_id,owner_user_id,debt_id,id,repayment_date,principal_paise,cost_paise) VALUES($1,$2,$3,$4,'2026-08-02',2001,101)`,[debtOwner.workspaceId,debtOwner.userId,debtId,randomUUID()]);
+    });
+    await assert.rejects(seedStandalone(debtOwner,async()=>{throw new Error('Should not reach another writer');}),{code:'debt_export_required'});
+    const holdingId=randomUUID();
+    await seedStandalone(investmentOwner,async c=>{
+      await c.query(`INSERT INTO expenseer_investment_fixture.holdings(workspace_id,owner_user_id,id,label,acquired_date,historical_cost_paise) VALUES($1,$2,$3,'Fictional holding','2026-08-01',5001),($1,$2,$4,'Fictional missing valuation','2026-08-01',100)`,[investmentOwner.workspaceId,investmentOwner.userId,holdingId,randomUUID()]);
+      await c.query(`INSERT INTO expenseer_investment_fixture.valuations(workspace_id,owner_user_id,holding_id,id,valuation_date,recorded_value_paise) VALUES($1,$2,$3,$4,'2026-08-02',0)`,[investmentOwner.workspaceId,investmentOwner.userId,holdingId,randomUUID()]);
+    });
+    const statementCard=await makeAccount(cardOwner,'Fictional statement card','credit_card','-75.00'),statementId=randomUUID();
+    await seedStandalone(cardOwner,async c=>{
+      await c.query(`INSERT INTO expenseer_card_fixture.statements(workspace_id,owner_user_id,account_id,id,period_start,period_end,due_date,billed_paise,billed_principal_paise,minimum_due_paise)
+        VALUES($1,$2,$3,$4,'2026-07-01','2026-07-31','2026-08-10',10003,9002,1001)`,[cardOwner.workspaceId,cardOwner.userId,statementCard.id,statementId]);
+      await c.query(`INSERT INTO expenseer_card_fixture.credits(workspace_id,owner_user_id,account_id,statement_id,id,credited_date,credited_paise)
+        VALUES($1,$2,$3,$4,$5,'2026-08-02',4001)`,[cardOwner.workspaceId,cardOwner.userId,statementCard.id,statementId,randomUUID()]);
+    });
+    const v2={enabled:true,exportContract:'personal-currency-v2'},v3={enabled:true,exportContract:'personal-currency-v3'};
+    for(const s of [fxOwner,debtOwner,investmentOwner,cardOwner]){
+      await pool.query("INSERT INTO public.foreign_currency_release_permits(workspace_id,owner_user_id,export_contract) VALUES($1,$2,'personal-currency-v2')",[s.workspaceId,s.userId]);
+      await pool.query("INSERT INTO public.foreign_currency_transfer_release_permits(workspace_id,owner_user_id,export_contract) VALUES($1,$2,'personal-currency-v3')",[s.workspaceId,s.userId]);
+    }
+    const fx=foreignCurrencyAccounts(pool,v2),pairSvc=foreignCurrencyTransferRecords(pool,v3);
+    const usd=await fx.create(fxOwner,{id:randomUUID(),name:'Fictional USD',kind:'cash',currencyCode:'USD',openingAmount:'100.00'});
+    const jpy=await fx.create(fxOwner,{id:randomUUID(),name:'Fictional JPY',kind:'cash',currencyCode:'JPY',openingAmount:'0'});
+    await pairSvc.record(fxOwner,{id:randomUUID(),sourceId:usd.id,targetId:jpy.id,sourceAmount:'1.25',confirmedTargetAmount:'188',rateTargetMajorPerSourceMajor:'150.5',occurredAt:'2026-08-02T00:00:00.000Z'});
+    for(const [s,code] of [[debtOwner,'debt_export_required'],[investmentOwner,'investment_export_required'],[cardOwner,'card_export_required']] as const){
+      await assert.rejects(readPersonalCsv(pool,s),{code});await assert.rejects(readPersonalXlsx(pool,s),{code});
+      await assert.rejects(readPersonalCurrencyJson(pool,s,v2),{code});await assert.rejects(pairSvc.exportJson(s),{code});
+      await assert.rejects(fx.create(s,{id:randomUUID(),name:'Fictional denied FX',kind:'cash',currencyCode:'USD',openingAmount:'1.00'}),{code});
+    }
+    await assert.rejects(readPersonalCsv(pool,fxOwner),{code:'currency_export_required'});
+    await assert.rejects(readPersonalCurrencyJson(pool,fxOwner,v2),{code:'currency_v3_export_required'});
+    assert.equal(JSON.parse(await pairSvc.exportJson(fxOwner)).format,'personal-currency-v3');
+    const docs=await Promise.all([ledgerOwner,debtOwner,investmentOwner,cardOwner,fxOwner,empty].map(async s=>JSON.parse(await readCombinedCandidate(pool,s))));
+    const [ledger,debt,investment,cardDoc,foreign,emptyDoc]=docs;
+    for(const d of docs){assert.equal(d.releaseReady,false);assert.equal(d.completePersonalExport,false);assert.equal(d.completeForDeclaredInputInventory,true);assert.equal(d.actualNetWorthAvailable,false);assert.equal(d.mixedCurrencyTotalAvailable,false);
+      for(const key of ['labels','transactionLabels','monthlyBudgets','savingsGoals','plannedPayments','recurringReminders','transactionTemplates','savedHistoryFilters','categoryRules','reportingExclusionEvents','expenseCategorySplits','expenseCategoryAllocations','expenseCategorySplitEvents'])assert.equal(d.inventory[key],0);
+    }
+    assert.equal(ledger.inventory.transactions,2);assert.equal(ledger.inrLedger.accounts.find((a:{id:string})=>a.id===cash.id).balanceMinor,'8999');
+    assert.equal(ledger.inrLedger.accounts.find((a:{id:string})=>a.id===card.id).balanceMinor,'-4199');
+    assert.equal(debt.inventory.debts,1);assert.equal(debt.inventory.repayments,1);assert.equal(debt.manualDebt.projections[0].remainingPrincipalPaise,'8002');
+    assert.equal(investment.inventory.holdings,2);assert.equal(investment.inventory.valuations,1);assert.equal(investment.manualInvestment.projection.totalRecordedValuePaise,null);
+    assert.equal(cardDoc.inventory.statements,1);assert.equal(cardDoc.inventory.credits,1);assert.equal(cardDoc.manualCard.projections[0].statements[0].remainingRecordedStatementPaise,'6002');
+    assert.equal(foreign.inventory.foreignOpeningAccounts,2);assert.equal(foreign.inventory.foreignTransferRecords,1);
+    assert.equal(foreign.foreignAccountProjections.find((a:{currencyCode:string})=>a.currencyCode==='JPY').projectedMinor,'188');
+    for(const key of ['accounts','transactions','foreignOpeningAccounts','foreignTransferRecords','debts','repayments','holdings','valuations','statements','credits'])assert.equal(emptyDoc.inventory[key],0);
+    assert.equal(debt.inventory.foreignOpeningAccounts,0);assert.equal(investment.inventory.debts,0);assert.equal(cardDoc.inventory.holdings,0);assert.equal(foreign.inventory.statements,0);
+    assert.ok(!JSON.stringify(docs).includes(ledgerOwner.userId));
+    // Establish the REPEATABLE READ snapshot before another connection commits
+    // omitted-domain data. A second read in the same transaction must preserve
+    // the old independent counts, while a fresh snapshot must refuse the file.
+    const labelId=randomUUID();
+    await inTransaction(pool,async client=>{
+      const initial=await probeCombinedInventoryInSnapshot(client,ledgerOwner);assert.equal(initial.labels,0);assert.equal(initial.transactionLabels,0);assert.equal(initial.monthlyBudgets,0);
+      await inTransaction(pool,async writer=>{
+        await writer.query('INSERT INTO public.labels(workspace_id,id,name) VALUES($1,$2,$3)',[ledgerOwner.workspaceId,labelId,'Fictional label']);
+        await writer.query('INSERT INTO public.transaction_labels(workspace_id,transaction_id,label_id) VALUES($1,$2,$3)',[ledgerOwner.workspaceId,spent.id,labelId]);
+        await writer.query("INSERT INTO public.monthly_budgets(workspace_id,category_id,month,limit_paise) VALUES($1,$2,'2026-08',1000)",[ledgerOwner.workspaceId,category.id]);
+      });
+      const pinned=JSON.parse(await readCombinedCandidateInSnapshot(client,ledgerOwner));
+      assert.deepEqual(pinned.inventory,initial);assert.equal(pinned.inventory.labels,0);
+    },true);
+    const changed=await inTransaction(pool,c=>probeCombinedInventoryInSnapshot(c,ledgerOwner),true);
+    assert.equal(changed.labels,1);assert.equal(changed.transactionLabels,1);assert.equal(changed.monthlyBudgets,1);
+    await assert.rejects(readCombinedCandidate(pool,ledgerOwner),{code:'combined_candidate_unavailable'});
+    const unrelated=await inTransaction(pool,c=>probeCombinedInventoryInSnapshot(c,empty),true);
+    assert.equal(unrelated.labels,0);assert.equal(unrelated.transactionLabels,0);assert.equal(unrelated.monthlyBudgets,0);
+    assert.equal(await readPersonalCsv(pool,empty),beforeSchemas);
+  }finally{await pool.end();}
+});
