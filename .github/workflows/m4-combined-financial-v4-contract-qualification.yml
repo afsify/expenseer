@@ -1,0 +1,66 @@
+# Isolated synthetic combined financial record candidate only; no release, ledger posting or backup.
+name: Expenseer M4 combined financial record v4 candidate contract
+on:
+  push:
+    branches:
+      - m4-combined-financial-v4-contract-qualification
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    if: github.ref_type == 'branch' && github.ref_name == 'm4-combined-financial-v4-contract-qualification'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.23.5'
+      - name: Verify exact combined candidate source and synthetic tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(node --version)" = v22.23.5
+          test "$(id -u)" -ne 0
+          test ! -e .env && test ! -L .env
+          printf '%s  %s\n' '22c5a5d74a1de6a17a5f5e6d79a75a1c8b6380eb8467c58be3da7d8d25940e27' shared/m4/combined-financial-candidate.ts | sha256sum --check --status
+          printf '%s  %s\n' '2c1289a820a8ef9912d69cff4195b56f932dd538133a17ab6f0a745fcd254fbe' tests/m4-combined-financial-candidate.test.ts | sha256sum --check --status
+          test "$(git hash-object server/m4/currency-export-guard.ts)" = a42908e607e9c19fa0b33a2be04de13bcf4a21b7
+          test "$(git hash-object server/m4/personal-currency-export.ts)" = 53cb0228440d99483f4eed1e5a391d4b1fd1bc72
+          test "$(git hash-object server/m4/foreign-currency-transfers.ts)" = 410d51883611854590318bff743efdb13789f80b
+          test "$(git hash-object server/m4/manual-card-fixture.ts)" = b261ab0d411f75c49c45e4aef6129c002f48f91b
+          test "$(git hash-object server/m4/manual-debt-fixture.ts)" = 62e1ec4bf12d84958a9c05dfc58818a211e3a307
+          test "$(git hash-object server/m4/manual-investment-fixture.ts)" = 4c8627e59a4401a702374c79dff6544f9d91f6fe
+          test "$(git hash-object server/m2/personal-export.ts)" = af288a38180d9febc8de86ca105370c4259649bd
+          test "$(git hash-object server/m2/csv-snapshot.ts)" = 6ae5929dd2bac6fa34d5aecbd0f5c48de3124ee9
+          test "$(git hash-object shared/m4/manual-card-statements.ts)" = d9608113ef461d8c2257218b2fbb94f411896794
+          test "$(git hash-object shared/m4/manual-debt.ts)" = ab8055b82f4d497bf0f834e91776819bc26e6b0e
+          test "$(git hash-object shared/m4/manual-investments.ts)" = 822175b8037edf99ba219759214eb1923e0658ec
+          test "$(git hash-object shared/m4/manual-fx.ts)" = 39ad39185b2e9aaf97fd13d00d2e3adce5c90ea7
+          test "$(git hash-object migrations/001_foundation.sql)" = a031bcf26afcce053439c823481ffd81078dfe3b
+          test "$(git hash-object migrations/002_ledger.sql)" = f61ae661c067d86e1ef4b0987535ab77f84d871f
+          test "$(git hash-object migrations/003_transaction_labels.sql)" = 195fc8e75673c888569d291643debac0fda8e9b5
+          test "$(git hash-object migrations/004_monthly_budgets.sql)" = fe8056b9759cd590b3c46d7af8601c17d945acc3
+          test "$(git hash-object migrations/005_savings_goals.sql)" = 7a5b277553d15199e9b4f0ec419a12f39b1caaa8
+          test "$(git hash-object migrations/006_planned_payments.sql)" = ac35873ab16bc5e5562a7414f3d6f2553becc975
+          test "$(git hash-object migrations/007_recurring_reminders.sql)" = faa8b14291d93c1fbeab7e93fee1809e6cc7ed4f
+          test "$(git hash-object migrations/008_transaction_templates.sql)" = cac284df049a729c357cd3dd808e5bbcba18ccfc
+          test "$(git hash-object migrations/009_saved_history_filters.sql)" = b4babe40781001794d7384bd8e93e8be1258ce6a
+          test "$(git hash-object migrations/010_category_rules.sql)" = d24f3cdd103d1566691cb8df09b9250e4ab1ba88
+          test "$(git hash-object migrations/011_reporting_exclusions.sql)" = e53b60b09de445b316e2fd7e286208821fa09576
+          test "$(git hash-object migrations/012_expense_category_splits.sql)" = 001ab204453ddfa17d511aca5a070b91359bed35
+      - name: Install locked dependencies and check types and lint
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run typecheck
+          npm run lint
+      - name: Run combined candidate and existing baseline, card, position, investment, debt and FX contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm test
+          node --experimental-test-isolation=none --test tests/m4-combined-financial-candidate.test.ts tests/m4-manual-card-statements.test.ts tests/m4-manual-net-worth.test.ts tests/m4-manual-investments.test.ts tests/m4-manual-debt.test.ts tests/m4-manual-fx.test.ts

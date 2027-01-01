@@ -1,0 +1,138 @@
+import { z } from 'zod';
+import { accountKinds,directions,transactionKinds } from '../contracts.ts';
+import { MAX_PAISE,rupeeInput,validLedgerDate } from '../money.ts';
+import { formatQuoteAmount,previewManualFx } from './manual-fx.ts';
+import { summarizeManualDebt } from './manual-debt.ts';
+import { summarizeManualInvestments } from './manual-investments.ts';
+import { summarizeManualCardStatements } from './manual-card-statements.ts';
+
+/** Candidate contract ONLY. Not a production export, backup, importer, permit,
+ * writer or authentication check. A future independently authorized reader
+ * must supply one snapshot and independently measured workspace-wide counts;
+ * caller assertions cannot establish database completeness or authorization.
+ * Existing v2/v3/legacy and mutually exclusive storage gates stay unchanged. */
+const id=z.uuid().transform(v=>v.toLowerCase());
+const scope=z.strictObject({workspaceId:id,userId:id});
+const timestamp=z.iso.datetime({precision:3}).refine(validLedgerDate);
+const date=z.string().length(10).refine(v=>validLedgerDate(v+'T00:00:00Z'));
+const version=z.number().int().min(1).max(2147483647);
+const name=z.string().min(1).max(80).refine(v=>!v.includes('\0'));
+const integer=z.string().regex(/^(?:0|-?[1-9][0-9]*)(?![\s\S])/);
+const signed=integer.max(17).pipe(z.string().refine(v=>BigInt(v)>=-MAX_PAISE&&BigInt(v)<=MAX_PAISE));
+const nonnegative=signed.refine(v=>BigInt(v)>=0n);
+const positive=signed.refine(v=>BigInt(v)>0n);
+const negative=signed.refine(v=>BigInt(v)<0n);
+const currency=z.enum(['AED','EUR','GBP','JPY','KWD','USD']);
+const digits=z.union([z.literal(0),z.literal(2),z.literal(3)]);
+const precision={AED:2,EUR:2,GBP:2,JPY:0,KWD:3,USD:2} as const;
+const workspace=scope.extend({name:z.string().min(1).max(80),currencyCode:z.literal('INR'),locale:z.literal('en-IN'),timeZone:z.literal('Asia/Kolkata'),createdAt:timestamp,showArchivedAccounts:z.boolean()});
+const account=scope.extend({id,name,kind:z.enum(accountKinds),currencyCode:z.literal('INR'),minorDigits:z.literal(2),
+  openingMinor:signed,balanceMinor:integer.max(21),archivedAt:timestamp.nullable(),version,createdAt:timestamp});
+const category=scope.extend({id,name,kind:z.enum(directions),archivedAt:timestamp.nullable(),version,createdAt:timestamp});
+const transaction=scope.extend({id,kind:z.enum(transactionKinds),currencyCode:z.literal('INR'),minorDigits:z.literal(2),
+  accountId:id,destinationId:id.nullable(),categoryId:id.nullable(),amountMinor:positive,occurredAt:timestamp,voidedAt:timestamp.nullable(),
+  notes:z.string().max(500).refine(v=>!v.includes('\0')),version,createdAt:timestamp});
+const foreignAccount=scope.extend({id,name,kind:z.enum(accountKinds),currencyCode:currency,minorDigits:digits,openingMinor:signed,version,archivedAt:timestamp.nullable(),createdAt:timestamp});
+const foreignTransfer=scope.extend({id,sourceId:id,targetId:id,sourceCurrency:currency,targetCurrency:currency,sourceDigits:digits,targetDigits:digits,
+  debitMinor:negative,creditMinor:positive,rateTargetMajorPerSourceMajor:z.string().max(22),rounded:z.boolean(),occurredAt:timestamp,recordedAt:timestamp});
+const debt=scope.extend({id,label:name,openingDate:date,openingPrincipalPaise:positive});
+const repayment=scope.extend({id,debtId:id,date,principalPaise:nonnegative,interestAndFeesPaise:nonnegative});
+const holding=scope.extend({id,label:name,acquiredDate:date,historicalCostPaise:nonnegative});
+const valuation=scope.extend({id,holdingId:id,date,recordedValuePaise:nonnegative});
+const statement=scope.extend({id,accountId:id,periodStart:date,periodEnd:date,dueDate:date,billedAmountPaise:nonnegative,billedPrincipalPaise:nonnegative.nullable(),minimumDueAtIssuePaise:nonnegative.nullable()});
+const credit=scope.extend({id,accountId:id,statementId:id,creditedDate:date,amountCreditedPaise:positive});
+const caps={accounts:1000,categories:1000,transactions:5000,foreignOpeningAccounts:1000,foreignTransferRecords:1000,
+  debts:100,repayments:1000,holdings:100,valuations:1000,statements:120,credits:1000} as const;
+const count=(max:number)=>z.number().int().min(0).max(max);
+const inventory=z.strictObject({
+  workspace:z.literal(1),accounts:count(caps.accounts),categories:count(caps.categories),transactions:count(caps.transactions),
+  foreignOpeningAccounts:count(caps.foreignOpeningAccounts),foreignTransferRecords:count(caps.foreignTransferRecords),
+  debts:count(caps.debts),repayments:count(caps.repayments),holdings:count(caps.holdings),valuations:count(caps.valuations),
+  statements:count(caps.statements),credits:count(caps.credits),
+  // These existing personal-data tables are NOT in v2/v3 or this candidate.
+  // A complete candidate cannot be produced if any is nonempty or unmeasured.
+  labels:z.literal(0),transactionLabels:z.literal(0),monthlyBudgets:z.literal(0),savingsGoals:z.literal(0),plannedPayments:z.literal(0),
+  recurringReminders:z.literal(0),transactionTemplates:z.literal(0),savedHistoryFilters:z.literal(0),categoryRules:z.literal(0),
+  reportingExclusionEvents:z.literal(0),expenseCategorySplits:z.literal(0),expenseCategoryAllocations:z.literal(0),expenseCategorySplitEvents:z.literal(0),
+});
+const rows=z.strictObject({accounts:z.array(account).max(caps.accounts),categories:z.array(category).max(caps.categories),transactions:z.array(transaction).max(caps.transactions),
+  foreignOpeningAccounts:z.array(foreignAccount).max(caps.foreignOpeningAccounts),foreignTransferRecords:z.array(foreignTransfer).max(caps.foreignTransferRecords),
+  debts:z.array(debt).max(caps.debts),repayments:z.array(repayment).max(caps.repayments),holdings:z.array(holding).max(caps.holdings),
+  valuations:z.array(valuation).max(caps.valuations),statements:z.array(statement).max(caps.statements),credits:z.array(credit).max(caps.credits)});
+const input=z.strictObject({scope,workspace,capturedAt:timestamp,manualAsOf:date,syntheticOnly:z.literal(true),sameSnapshotConfirmed:z.literal(true),
+  inventoryMeasured:z.literal(true),inventory,rows});
+type Owner=z.infer<typeof scope>;
+function fail():never{throw new RangeError('Complete declared financial record candidate unavailable.');}
+function same(owner:Owner,row:Owner){if(row.workspaceId!==owner.workspaceId||row.userId!==owner.userId)fail();}
+function order<T extends {id:string}>(list:T[]){return [...list].sort((a,b)=>a.id.localeCompare(b.id));}
+function withoutScope<T extends Owner>(row:T){const {workspaceId,userId,...fields}=row;void workspaceId;void userId;return fields;}
+function mapById<T extends {id:string}>(items:T[]){return new Map(items.map(x=>[x.id,x]));}
+
+/** A deterministic narrow combined candidate. No false claim of complete
+ * personal export: explicitly requires zero unmodeled feature counts and does
+ * not prove independently observed completeness, schema readiness, operational
+ * recovery, economic-item nonoverlap or authorization. Operational/security
+ * records (auth, session, credentials, grants, idempotency responses) are not
+ * export data. Existing ledger activity is preserved including voids and
+ * future-dated manual entries; manual records are bounded by supplied as-of. */
+export function buildCombinedFinancialCandidate(rawOwner:unknown,rawInput:unknown){
+  const owner=scope.parse(rawOwner),item=input.parse(rawInput);
+  same(owner,item.scope);same(owner,item.workspace);
+  if(item.manualAsOf>item.capturedAt.slice(0,10))fail();
+  for(const key of Object.keys(caps) as (keyof typeof caps)[]){
+    const list=item.rows[key];
+    if(list.length!==item.inventory[key]||new Set(list.map(r=>r.id)).size!==list.length)fail();
+    for(const row of list)same(owner,row);
+  }
+  const r=item.rows,accounts=mapById(r.accounts),categories=mapById(r.categories),balances=new Map(r.accounts.map(a=>[a.id,BigInt(a.openingMinor)]));
+  for(const tx of r.transactions){
+    if(!accounts.has(tx.accountId))fail();
+    const amount=BigInt(tx.amountMinor);
+    if(tx.kind==='transfer'){
+      if(tx.categoryId!==null||tx.destinationId===null||tx.destinationId===tx.accountId||!accounts.has(tx.destinationId))fail();
+      if(tx.voidedAt===null)balances.set(tx.destinationId,balances.get(tx.destinationId)!+amount);
+    }else if(tx.destinationId!==null||tx.categoryId===null||categories.get(tx.categoryId)?.kind!==tx.kind)fail();
+    if(tx.voidedAt===null)balances.set(tx.accountId,balances.get(tx.accountId)!+(tx.kind==='income'?amount:-amount));
+  }
+  for(const a of r.accounts)if(balances.get(a.id)!.toString()!==a.balanceMinor)fail();
+  const foreign=mapById(r.foreignOpeningAccounts),delta=new Map(r.foreignOpeningAccounts.map(a=>[a.id,0n]));
+  for(const a of r.foreignOpeningAccounts)if(precision[a.currencyCode]!==a.minorDigits)fail();
+  for(const tx of r.foreignTransferRecords){
+    const source=foreign.get(tx.sourceId),target=foreign.get(tx.targetId);
+    if(!source||!target||source.id===target.id||source.currencyCode===target.currencyCode||source.currencyCode!==tx.sourceCurrency||target.currencyCode!==tx.targetCurrency
+      ||source.minorDigits!==tx.sourceDigits||target.minorDigits!==tx.targetDigits)fail();
+    const quote=previewManualFx({sourceAmount:formatQuoteAmount(-BigInt(tx.debitMinor),tx.sourceDigits),sourceDigits:tx.sourceDigits,targetDigits:tx.targetDigits,rateTargetMajorPerSourceMajor:tx.rateTargetMajorPerSourceMajor});
+    if(quote.targetMinor!==tx.creditMinor||quote.rounded!==tx.rounded)fail();
+    delta.set(source.id,delta.get(source.id)!+BigInt(tx.debitMinor));delta.set(target.id,delta.get(target.id)!+BigInt(tx.creditMinor));
+  }
+  const foreignProjections=order(r.foreignOpeningAccounts).map(a=>({accountId:a.id,currencyCode:a.currencyCode,minorDigits:a.minorDigits,openingMinor:a.openingMinor,
+    transferDeltaMinor:delta.get(a.id)!.toString(),projectedMinor:(BigInt(a.openingMinor)+delta.get(a.id)!).toString()}));
+  const debts=mapById(r.debts),statements=mapById(r.statements);
+  if(r.repayments.some(p=>!debts.has(p.debtId))||r.credits.some(c=>statements.get(c.statementId)?.accountId!==c.accountId)
+    ||r.statements.some(s=>accounts.get(s.accountId)?.kind!=='credit_card'))fail();
+  const debtProjections=order(r.debts).map(d=>summarizeManualDebt(owner,{asOf:item.manualAsOf,debt:{...owner,id:d.id,openingDate:d.openingDate,
+    openingPrincipal:rupeeInput(d.openingPrincipalPaise)},repayments:r.repayments.filter(p=>p.debtId===d.id).map(p=>({...owner,id:p.id,debtId:p.debtId,date:p.date,
+      principal:rupeeInput(p.principalPaise),interestAndFees:rupeeInput(p.interestAndFeesPaise)}))}));
+  const investmentProjection=summarizeManualInvestments(owner,{asOf:item.manualAsOf,holdings:r.holdings.map(h=>({...owner,id:h.id,acquiredDate:h.acquiredDate,historicalCost:rupeeInput(h.historicalCostPaise)})),
+    valuations:r.valuations.map(v=>({...owner,id:v.id,holdingId:v.holdingId,date:v.date,recordedValue:rupeeInput(v.recordedValuePaise)}))});
+  const cardProjections=[...new Set(r.statements.map(s=>s.accountId))].sort().map(accountId=>summarizeManualCardStatements(owner,{
+    account:{...owner,accountId,kind:'credit_card',currency:'INR'},asOf:item.manualAsOf,
+    statements:r.statements.filter(s=>s.accountId===accountId).map(s=>({...owner,id:s.id,accountId,periodStart:s.periodStart,periodEnd:s.periodEnd,dueDate:s.dueDate,
+      billedAmount:rupeeInput(s.billedAmountPaise),billedPrincipal:s.billedPrincipalPaise===null?null:rupeeInput(s.billedPrincipalPaise),
+      minimumDueAtIssue:s.minimumDueAtIssuePaise===null?null:rupeeInput(s.minimumDueAtIssuePaise)})),
+    credits:r.credits.filter(c=>c.accountId===accountId).map(c=>({...owner,id:c.id,accountId,statementId:c.statementId,creditedDate:c.creditedDate,amountCredited:rupeeInput(c.amountCreditedPaise)}))}));
+  const document={
+    format:'personal-financial-records-v4-candidate' as const,syntheticOnly:true as const,releaseReady:false as const,
+    completePersonalExport:false as const,completeForDeclaredInputInventory:true as const,actualNetWorthAvailable:false as const,
+    mixedCurrencyTotalAvailable:false as const,capturedAt:item.capturedAt,manualAsOf:item.manualAsOf,
+    inventory:item.inventory,workspace:withoutScope(item.workspace),
+    inrLedger:{currencyCode:'INR' as const,minorDigits:2 as const,accounts:order(r.accounts).map(withoutScope),categories:order(r.categories).map(withoutScope),transactions:order(r.transactions).map(withoutScope)},
+    foreignOpeningAccounts:order(r.foreignOpeningAccounts).map(withoutScope),foreignTransferRecords:order(r.foreignTransferRecords).map(withoutScope),foreignAccountProjections:foreignProjections,
+    manualDebt:{currencyCode:'INR' as const,minorDigits:2 as const,debts:order(r.debts).map(withoutScope),repayments:order(r.repayments).map(withoutScope),projections:debtProjections},
+    manualInvestment:{currencyCode:'INR' as const,minorDigits:2 as const,holdings:order(r.holdings).map(withoutScope),valuations:order(r.valuations).map(withoutScope),projection:investmentProjection},
+    manualCard:{currencyCode:'INR' as const,minorDigits:2 as const,statements:order(r.statements).map(withoutScope),credits:order(r.credits).map(withoutScope),projections:cardProjections},
+  };
+  const body=JSON.stringify(document,null,2)+'\n';
+  if(new TextEncoder().encode(body).byteLength>32*1024*1024)fail();
+  return body;
+}
