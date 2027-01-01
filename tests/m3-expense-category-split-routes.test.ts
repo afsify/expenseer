@@ -16,14 +16,14 @@ const ingress = 'c'.repeat(64);
 const optIn = { expenseSplitFixture: 'synthetic-only' as const };
 
 async function dispatch(app: ReturnType<typeof createApp>, method = 'GET',
-  headers: Record<string, string> = {}, input?: unknown) {
+  headers: Record<string, string> = {}, input?: unknown, suffix = '/expense-category-split', peer = '127.0.0.1') {
   const chunks: Buffer[] = [];
   const stream = new Duplex({ read() {}, write(chunk, _encoding, done) { chunks.push(Buffer.from(chunk)); done(); } });
-  Object.defineProperty(stream, 'remoteAddress', { value: '127.0.0.1' });
+  Object.defineProperty(stream, 'remoteAddress', { value: peer });
   const socket = stream as unknown as Socket;
   const req = new IncomingMessage(socket);
   req.method = method;
-  req.url = '/api/v1/transactions/' + id(3) + '/expense-category-split';
+  req.url = '/api/v1/transactions/' + id(3) + suffix;
   req.headers = { host, origin, cookie: 'expenseer_session=' + token, 'content-type': 'application/json',
     'x-csrf-token': csrf, ...headers };
   req.httpVersion = '1.1';
@@ -49,14 +49,19 @@ async function dispatch(app: ReturnType<typeof createApp>, method = 'GET',
 }
 
 function fixture(options: Partial<Parameters<typeof createApp>[0]> = {},
-  { workspace = id(2), synthetic = true, admin = false } = {}) {
+  { workspace = id(2), synthetic = true, admin = false, syntheticWorkspace = workspace } = {}) {
   let reads = 0;
   const pool = {
     async query(sql: string, values: string[]) {
       if (sql.includes('FROM sessions s JOIN users u')) {
         assert.deepEqual(values, [sha256(token)]);
         if (!synthetic && sql.includes('@example.test')) return { rows: [] };
-        return { rows: [{ workspaceId: workspace, userId: id(1), plan: 'free', csrfToken: csrf, isAdmin: admin }] };
+        return { rows: [{ workspaceId: sql.includes('@example.test') ? syntheticWorkspace : workspace,
+          userId: id(1), plan: 'free', csrfToken: csrf, isAdmin: admin }] };
+      }
+      if (sql.includes('FROM transactions t JOIN accounts')) {
+        assert.deepEqual(values, [workspace, id(3)]);
+        return { rows: workspace === id(2) ? [{ id: id(3), version: 2 }] : [] };
       }
       assert.match(sql, /FROM expense_category_allocations/);
       assert.deepEqual(values, [workspace, id(1), id(3)]);
@@ -101,4 +106,25 @@ test('only fictional authenticated owners can reach scoped no-store split reads'
   assert.equal((await dispatch(realAccount.app)).status, 404);
   assert.equal(realAccount.reads(), 0);
   assert.equal((await dispatch(fixture(optIn, { admin: true }).app)).status, 403);
+});
+
+test('transaction detail advertises fixture clone only to the same loopback fictional owner', async () => {
+  const detail = (app: ReturnType<typeof createApp>, headers: Record<string, string> = {}, peer?: string) =>
+    dispatch(app, 'GET', headers, undefined, '', peer);
+  const allowed = await detail(fixture(optIn).app);
+  assert.equal(allowed.status, 200);
+  assert.equal(allowed.body.syntheticCloneSource, true);
+  for (const result of [
+    await detail(fixture().app),
+    await detail(fixture(optIn, { synthetic: false }).app),
+    await detail(fixture(optIn, { syntheticWorkspace: id(9) }).app),
+    await detail(fixture(optIn).app, {}, '192.0.2.10'),
+    await detail(fixture({ ...optIn, hostedIngressToken: ingress }).app,
+      { 'x-forwarded-proto': 'https', 'x-expenseer-ingress': ingress }),
+  ]) {
+    assert.equal(result.status, 200);
+    assert.deepEqual(result.body, { id: id(3), version: 2 });
+  }
+  assert.equal((await detail(fixture(optIn, { workspace: id(9) }).app)).status, 404);
+  assert.equal((await detail(fixture(optIn, { admin: true }).app)).status, 403);
 });

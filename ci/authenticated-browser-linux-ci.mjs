@@ -12,11 +12,11 @@ const origin = 'http://127.0.0.1:4173';
 const data = [];
 for await (const chunk of process.stdin) data.push(chunk);
 const input = JSON.parse(Buffer.concat(data).toString('utf8'));
-if (!['desktop','mobile','restart','m2'].includes(input.stage) || !/^smoke-[a-z0-9-]+@example\.test$/.test(input.email) ||
+if (!['desktop','mobile','restart','m2','split-clone'].includes(input.stage) || !/^smoke-[a-z0-9-]+@example\.test$/.test(input.email) ||
     !/^[A-F0-9]{48}$/.test(input.password)) throw new Error('Invalid private fictional browser inputs');
-if (input.stage === 'm2' && (!/^smoke-[a-z0-9-]+@example\.test$/.test(input.otherEmail)
+if (['m2','split-clone'].includes(input.stage) && (!/^smoke-[a-z0-9-]+@example\.test$/.test(input.otherEmail)
     || input.otherEmail === input.email || !/^[A-F0-9]{48}$/.test(input.otherPassword))) {
- throw new Error('M2 requires a separate fictional owner');
+ throw new Error('M2 and split clone require a separate fictional owner');
 }
 const mobile = input.stage === 'mobile';
 const size = mobile ? {width:390,height:844,mobile:true} : {width:1440,height:900,mobile:false};
@@ -1136,6 +1136,177 @@ try {
   }
   await signOut();
   pass('category report, signed reconciliation, and second-owner isolation');
+ } else if(input.stage==='split-clone'){
+  current='M3 actual split-clone fictional owner setup';
+  await signIn(input.email,input.password);
+  const fixture=await evaluate(async()=>{
+   const me=await (await fetch('/api/v1/auth/me')).json();
+   const accounts=(await (await fetch('/api/v1/accounts')).json()).items;
+   const account=accounts.find(a=>a.name==='Smoke Cash'&&!a.archivedAt);
+   if(!account||me.isAdmin||me.plan!=='free') throw new Error('Missing fictional owner or account');
+   async function write(path,method,data,status){
+    const key=crypto.randomUUID();
+    const response=await fetch('/api/v1'+path,{method,headers:{'Content-Type':'application/json',
+     'X-CSRF-Token':me.csrfToken,'Idempotency-Key':key},body:JSON.stringify(data)});
+    if(response.status!==status) throw new Error('Unexpected split fixture write status');
+    return {body:await response.json(),key};
+   }
+   const a=(await write('/categories','POST',{name:'Fictional split clone category A',kind:'expense'},201)).body;
+   const b=(await write('/categories','POST',{name:'Fictional split clone category B',kind:'expense'},201)).body;
+   const note='Fictional split clone source expense';
+   const created=await write('/transactions','POST',{kind:'expense',accountId:account.id,categoryId:a.id,
+    amount:'2.03',occurredAt:'2026-06-17T06:30:00Z',notes:note},201);
+   const path='/transactions/'+created.body.id;
+   const allocations=[{categoryId:a.id,amountPaise:'103'},{categoryId:b.id,amountPaise:'100'}]
+    .sort((a,b)=>a.categoryId.localeCompare(b.categoryId));
+   const split=(await write(path+'/expense-category-split','PUT',{version:created.body.version,allocations},200)).body;
+   const detailResponse=await fetch('/api/v1'+path);
+   const splitResponse=await fetch('/api/v1'+path+'/expense-category-split');
+   const balanceResponse=await fetch('/api/v1/accounts/'+account.id);
+   if([detailResponse,splitResponse,balanceResponse].some(r=>r.status!==200)) throw new Error('Missing fictional split state');
+   return {source:await detailResponse.json(),split:await splitResponse.json(),expectedAllocations:allocations,
+    splitReceipt:split,balance:(await balanceResponse.json()).balancePaise,sourceKey:created.key};
+  });
+  assert.equal(fixture.source.syntheticCloneSource,true);
+  assert.equal(fixture.source.version,2);
+  assert.equal(fixture.source.amountPaise,'203');
+  assert.deepEqual(fixture.split,{version:2,editable:true,allocations:fixture.expectedAllocations});
+  assert.deepEqual(fixture.splitReceipt,{version:2,changed:true,allocations:fixture.expectedAllocations});
+  const sourceId=fixture.source.id;
+  const sourcePath='/api/v1/transactions/'+sourceId+'/fixture-clone';
+  await evaluate(path=>{
+   const upstream=window.fetch.bind(window);
+   window.splitCloneWrites=[];
+   window.splitCloneLoseNext=false;
+   window.fetch=async(resource,options)=>{
+    const response=await upstream(resource,options);
+    if(resource===path&&options?.method==='POST'){
+     const body=await response.clone().json();
+     const entry={status:response.status,key:new Headers(options.headers).get('Idempotency-Key'),
+      body:JSON.parse(options.body),id:body.id??null,version:body.version??null,code:body.error?.code??null};
+     window.splitCloneWrites.push(entry);
+     if(response.status===201&&window.splitCloneLoseNext){
+      window.splitCloneLoseNext=false;
+      throw new TypeError('Fictional split clone response lost after commit');
+     }
+    }
+    return response;
+   };
+  },sourcePath);
+  await nav('/app/transactions','Activity');
+  async function openSplitSource(){
+   await fill('input[name=search]',fixture.source.notes);
+   await button('Apply filters');
+   await button(fixture.source.notes,'.history-results .ledger-row');
+   await check(()=>document.querySelector('dialog[open] .detail-value')?.getClientRects().length,'visible split source detail');
+   await button('Clone as draft','dialog[open] button');
+   await check((account,category,note)=>{
+    const dialog=document.querySelector('dialog[open]');
+    return dialog?.getClientRects().length&&dialog.querySelector('input[name=amount]')?.value==='2.03'
+     && dialog.querySelector('select[name=accountId]')?.value===account
+     && dialog.querySelector('select[name=categoryId]')?.value===category
+     && dialog.querySelector('textarea[name=notes]')?.value===note
+     && dialog.innerText.includes('Saving also copies any category split.');
+   },'visible split clone draft with exact amount and references',fixture.source.accountId,fixture.source.categoryId,fixture.source.notes);
+  }
+  async function splitSnapshot(){
+   return evaluate(async (id,account,note)=>{
+    const responses=await Promise.all(['/api/v1/transactions/'+id,'/api/v1/transactions/'+id+'/expense-category-split',
+     '/api/v1/accounts/'+account,'/api/v1/transactions?search='+encodeURIComponent(note)].map(path=>fetch(path)));
+    if(responses.some(r=>r.status!==200)) throw new Error('Unexpected split snapshot status');
+    const [source,split,accountRow,history]=await Promise.all(responses.map(r=>r.json()));
+    return {source,split,balance:accountRow.balancePaise,ids:history.items.map(row=>row.id).sort()};
+   },sourceId,fixture.source.accountId,fixture.source.notes);
+  }
+  const before={source:fixture.source,split:fixture.split,balance:fixture.balance,ids:[sourceId]};
+  await openSplitSource();
+  await button('Cancel draft','dialog[open] button');
+  await noDialog();
+  assert.deepEqual(await evaluate(()=>window.splitCloneWrites),[]);
+  assert.deepEqual(await splitSnapshot(),before);
+  pass('split clone draft is visible and cancel performs no write');
+
+  current='M3 split clone deterministic conflict and retry after lost committed response';
+  await openSplitSource();
+  await fill('dialog[open] input[name=amount]','2.04');
+  await button('Save transaction','dialog[open] button[type=submit]');
+  await check(()=>document.querySelector('dialog[open] p[role="alert"]')?.innerText.includes('Keep the original account, category, and amount'),
+   'modified split amount rejected and editable form retained');
+  const rejected=await evaluate(()=>window.splitCloneWrites);
+  assert.equal(rejected.length,1);
+  assert.equal(rejected[0].status,409);
+  assert.equal(rejected[0].code,'split_clone_posting_changed');
+  assert.equal(await evaluate(()=>document.querySelector('dialog[open] section[aria-label="Unresolved transaction requests"]')===null),true);
+  assert.deepEqual(await splitSnapshot(),before);
+  await fill('dialog[open] input[name=amount]','2.03');
+  const draftDate=await evaluate(()=>document.querySelector('dialog[open] input[name=occurredAt]').value);
+  await evaluate(()=>{window.splitCloneLoseNext=true;});
+  await button('Save transaction','dialog[open] button[type=submit]');
+  await check(()=>Boolean(document.querySelector('dialog[open] section[aria-label="Unresolved transaction requests"]')),
+   'lost split clone response shows modal same-key retry');
+  assert.equal(await evaluate(()=>[...document.querySelectorAll('dialog[open] button')]
+   .some(b=>b.innerText.trim()==='Start a separate transaction')),false);
+  const committed=await evaluate(()=>window.splitCloneWrites);
+  assert.equal(committed.length,2);
+  assert.equal(committed[1].status,201);
+  assert.equal(committed[1].version,2);
+  await button('Retry original request','dialog[open] button');
+  await noDialog();
+  const attempts=await evaluate(()=>window.splitCloneWrites);
+  assert.equal(attempts.length,3);
+  assert.deepEqual(attempts[2],attempts[1]);
+  const result=attempts[1];
+  assert.match(result.id,/^[a-f0-9-]{36}$/);
+  assert.match(result.key,/^[a-f0-9-]{36}$/);
+  assert.notEqual(result.id,sourceId);
+  assert.notEqual(result.key,fixture.sourceKey);
+  assert.notEqual(result.key,rejected[0].key);
+  assert.deepEqual(result.body,{version:fixture.source.version,transaction:{kind:'expense',
+   accountId:fixture.source.accountId,categoryId:fixture.source.categoryId,amount:'2.03',
+   occurredAt:draftDate+':00+05:30',notes:fixture.source.notes}});
+  assert.equal(await evaluate(()=>document.querySelector('section[aria-label="Unresolved transaction requests"]')===null),true);
+  const after=await splitSnapshot();
+  assert.deepEqual(after,{...before,balance:(BigInt(before.balance)-203n).toString(),ids:[sourceId,result.id].sort()});
+  const cloned=await evaluate(async id=>{
+   const detail=await fetch('/api/v1/transactions/'+id);
+   const splits=await fetch('/api/v1/transactions/'+id+'/expense-category-split');
+   if(detail.status!==200||splits.status!==200) throw new Error('Missing split clone receipt');
+   return {detail:await detail.json(),state:await splits.json()};
+  },result.id);
+  assert.equal(cloned.detail.id,result.id);
+  assert.equal(cloned.detail.version,2);
+  assert.equal(cloned.detail.amountPaise,'203');
+  assert.equal(cloned.detail.accountId,fixture.source.accountId);
+  assert.equal(cloned.detail.categoryId,fixture.source.categoryId);
+  assert.equal(cloned.detail.notes,fixture.source.notes);
+  assert.deepEqual(cloned.state,{version:2,editable:true,allocations:fixture.expectedAllocations});
+  await storage();
+  await signOut();
+  pass('split amount conflict is deterministic; committed lost response retries exact key and copies allocations exactly once');
+
+  current='M3 split clone second fictional owner isolation';
+  await signIn(input.otherEmail,input.otherPassword);
+  const isolation=await evaluate(async (source,copy,body,note)=>{
+   const identity=await (await fetch('/api/v1/auth/me')).json();
+   const responses=await Promise.all([source,copy].flatMap(id=>[
+    fetch('/api/v1/transactions/'+id),
+    fetch('/api/v1/transactions/'+id+'/expense-category-split')]));
+   const foreignClone=await fetch('/api/v1/transactions/'+source+'/fixture-clone',{method:'POST',
+    headers:{'Content-Type':'application/json','X-CSRF-Token':identity.csrfToken,'Idempotency-Key':crypto.randomUUID()},
+    body:JSON.stringify(body)});
+   const history=await fetch('/api/v1/transactions?search='+encodeURIComponent(note));
+   return [responses.map(r=>r.status),foreignClone.status,history.status,(await history.json()).items];
+  },sourceId,result.id,result.body,fixture.source.notes);
+  assert.deepEqual(isolation,[[404,404,404,404],404,200,[]]);
+  await nav('/app/transactions','Activity');
+  await fill('input[name=search]',fixture.source.notes);
+  await button('Apply filters');
+  await check(()=>[...document.querySelectorAll('.history-results .state')]
+   .some(node=>node.getClientRects().length&&node.innerText.includes('No matching transactions')),
+   'visible empty history for foreign split clone source');
+  await storage();
+  await signOut();
+  pass('second fictional owner cannot read, clone or find the first owner source or copy');
  } else if(input.stage==='restart'){
   current='persisted sign-in, ledger and preferences';
   await signIn(input.email,input.password);
@@ -1170,6 +1341,17 @@ try {
   await button('Apply filters');
   await button('Browser income','.history-results .ledger-row');
   await check(()=>document.querySelector('dialog[open] .detail-value')?.getClientRects().length,'visible income detail with clone disabled');
+  assert.deepEqual(await evaluate(async()=>{
+   const history=await fetch('/api/v1/transactions?search='+encodeURIComponent('Browser income'));
+   const items=(await history.json()).items;
+   const source=items.find(item=>item.notes==='Browser income');
+   if(history.status!==200||!source) throw new Error('Missing ordinary restart fixture');
+   const detail=await fetch('/api/v1/transactions/'+source.id);
+   const split=await fetch('/api/v1/transactions/'+source.id+'/expense-category-split');
+   const row=await detail.json();
+   return [detail.status,Object.hasOwn(row,'syntheticCloneSource'),split.status];
+  }),[200,false,404]);
+  pass('ordinary startup has no split clone marker or split route');
   assert.equal(await evaluate(()=>[...document.querySelectorAll('dialog[open] button')].some(node=>node.innerText==='Clone as draft')),false);
   {
    const savedFilterDefault=await evaluate(async()=>{

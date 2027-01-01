@@ -296,9 +296,16 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
     res.set('Content-Disposition', 'attachment; filename="expenseer-transactions.json"');
     res.json(await history(pool, scope(res).workspaceId, schema.historyFilters(req.query)));
   });
+  async function isSyntheticSplitOwner(req: Request, res: Res) {
+    if (!protectFixtureSplits || req.socket.remoteAddress !== '127.0.0.1') return false;
+    const session = await sessionFor(pool, res.locals.token!, true);
+    const owner = scope(res);
+    return !!session && !session.isAdmin && session.plan === 'free' && session.userId === owner.userId
+      && session.workspaceId === owner.workspaceId;
+  }
   privateApi.get('/transactions/:id', async (req, res: Res) => {
     const item = await transaction(pool, scope(res).workspaceId, id(req));
-    res.json(protectFixtureSplits ? { ...item, syntheticCloneSource: true } : item);
+    res.json(await isSyntheticSplitOwner(req, res) ? { ...item, syntheticCloneSource: true } : item);
   });
   privateApi.post('/transactions', async (req, res: Res) => {
     const input = check(schema.postingInput, req.body);
@@ -323,11 +330,7 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
     const clearSplitBody = expenseSplitStorageInput.pick({ version: true });
 
     const syntheticSplitOwner = async (req: Request, res: Res, next: NextFunction) => {
-      if (req.socket.remoteAddress !== '127.0.0.1') throw new HttpError(404, 'not_found', 'This API route is unavailable.');
-      const session = await sessionFor(pool, res.locals.token!, true);
-      const owner = scope(res);
-      if (!session || session.isAdmin || session.plan !== 'free' || session.userId !== owner.userId
-          || session.workspaceId !== owner.workspaceId) {
+      if (!await isSyntheticSplitOwner(req, res)) {
         throw new HttpError(404, 'not_found', 'This API route is unavailable.');
       }
       next();

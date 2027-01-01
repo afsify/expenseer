@@ -424,8 +424,10 @@ export function Workspace({ enableCsvImport = false, enableCategoryReports = fal
     if ((await posting?.retry(key))?.kind === 'confirmed') postingSaved();
   }
   const retry = (key: string) => { void retryPosting(key); };
+  const fixtureCloneAttemptPath = selection?.kind === 'add' && selection.clone?.fixtureSource
+    ? '/transactions/' + selection.clone.fixtureSource.id + '/fixture-clone' : undefined;
   const modalAttempts = unresolved.filter(attempt => {
-    if (selection?.kind === 'add') return !selection.separate && attempt.path === '/transactions';
+    if (selection?.kind === 'add') return !selection.separate && attempt.path === (fixtureCloneAttemptPath ?? '/transactions');
     if (selection?.kind !== 'transaction') return false;
     const path = '/transactions/' + selection.id;
     return attempt.path === path || attempt.path === path + '/void';
@@ -499,7 +501,8 @@ export function Workspace({ enableCsvImport = false, enableCategoryReports = fal
     {selection && <Modal key={selection.kind + ('id' in selection ? selection.id : '')} title={selection.title} onClose={close}>
       {modalAttempts.length > 0 && <PostingRetries attempts={modalAttempts} busy={busy} retry={retry} />}
       {selection.kind === 'add' && (modalAttempts.length > 0
-        ? <button className="button primary" disabled={busy} onClick={() => select({ ...selection, separate: true })}>Start a separate transaction</button>
+        ? (fixtureCloneAttemptPath ? <p>Retry this clone request to confirm its result before creating another copy.</p>
+          : <button className="button primary" disabled={busy} onClick={() => select({ ...selection, separate: true })}>Start a separate transaction</button>)
         : <PostingForm draft={selection.draft} clone={selection.clone} enableCategoryRules={identity.features?.categoryRules === true} onCancelClone={close} key={selection.draft?.id} submit={submitPosting} busy={busy} onCreateAccount={() => select({ kind: 'account-form', title: 'Add account' })} />)}
       {selection.kind === 'account-form' && <AccountForm identity={identity} account={selection.account} done={saved} />}
       {selection.kind === 'category' && <CategoryForm identity={identity} category={selection.category} done={saved} />}

@@ -4,12 +4,12 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - m3-expense-category-split-clone-export-qualification
+      - m3-expense-category-split-clone-ui-qualification
 permissions:
   contents: read
 jobs:
   synthetic:
-    if: github.ref_type == 'branch' && github.ref_name == 'm3-expense-category-split-clone-export-qualification'
+    if: github.ref_type == 'branch' && github.ref_name == 'm3-expense-category-split-clone-ui-qualification'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -48,7 +48,8 @@ jobs:
           test "$(node --version)" = v22.23.5
           test "$(id -u)" -ne 0
           test ! -e .env && test ! -L .env
-          printf '%s  %s\n' '1e9aed34067da478c3a54950a73fb661b2f8357e10c8412dab9912834a85a722' ci/authenticated-browser-linux-ci.mjs | sha256sum --check --status
+          printf '%s  %s\n' 'b58768c29b5da1b1cf277d0f0faffed47edd9b3e58e8ab1a5c0c8c2987fe577e' ci/authenticated-browser-linux-ci.mjs | sha256sum --check --status
+          printf '%s  %s\n' 'dd187eee260db678ef1fa750b69a172c3443a67957d568ae2784042b6e49b47e' ci/synthetic-split-browser-start.ts | sha256sum --check --status
           browser=$(command -v google-chrome)
           test -x "$(realpath "$browser")"
       - name: Install locked dependencies and check assembled M1 through M3 source
@@ -303,8 +304,10 @@ jobs:
           DATABASE_URL="$dev_url" npm run migrate
           DATABASE_URL="$dev_url" NODE_ENV=development EXPENSEER_LOCAL_TEST=1 npm run seed
           start_app() {
+            local entry="${1:-server/start.ts}"
+            case "$entry" in server/start.ts|ci/synthetic-split-browser-start.ts) ;; *) return 1 ;; esac
             DATABASE_URL="$dev_url" NODE_ENV=development EXPENSEER_LOCAL_TEST=1 \
-              node --env-file-if-exists=.env --experimental-strip-types server/start.ts >"$work/app.log" 2>&1 &
+              node --env-file-if-exists=.env --experimental-strip-types "$entry" >"$work/app.log" 2>&1 &
             app_pid=$!
             for attempt in {1..30}; do
               kill -0 "$app_pid"
@@ -342,6 +345,11 @@ jobs:
           start_app
           printf '{"stage":"m2","email":"smoke-desktop-%s@example.test","password":"%s","otherEmail":"smoke-mobile-%s@example.test","otherPassword":"%s"}\n' "$suffix" "$desktop_pw" "$suffix" "$mobile_pw" |
             node ci/authenticated-browser-linux-ci.mjs
+          stop_app
+          start_app ci/synthetic-split-browser-start.ts
+          printf '{"stage":"split-clone","email":"smoke-desktop-%s@example.test","password":"%s","otherEmail":"smoke-mobile-%s@example.test","otherPassword":"%s"}\n' "$suffix" "$desktop_pw" "$suffix" "$mobile_pw" |
+            node ci/authenticated-browser-linux-ci.mjs
+          stop_app
           unset dev_url desktop_pw mobile_pw
       - name: Qualify managed PostgreSQL TLS and restricted startup
         if: ${{ !cancelled() && steps.pg_build.outcome == 'success' && steps.m1_build.outcome == 'success' }}

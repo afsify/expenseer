@@ -49,15 +49,21 @@ const postingRejections = new Set([
   'origin_denied', 'csrf_denied', 'sign_in_required', 'workspace_required', 'rate_limited', 'not_found',
   'currency_mismatch', 'category_type', 'archived_account', 'archived_category', 'stale_version', 'already_voided',
 ]);
+const fixtureCloneRejections = new Set([
+  'clone_unavailable', 'split_clone_posting_changed', 'split_clone_invalid_allocations', 'unavailable_category',
+]);
 
 export function postingSession(csrf: string) {
   return createPostingAttempts(csrf, async ({ path, method, body, key }, csrfToken, signal) => {
+    const fixtureClone = method === 'POST'
+      && /^\/transactions\/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\/fixture-clone(?![\s\S])/.test(path);
     try {
       return await api<unknown>(path, { method, body, key, csrf: csrfToken, signal,
-        expectedStatus: path === '/transactions' ? 201 : 200 });
+        expectedStatus: path === '/transactions' || fixtureClone ? 201 : 200 });
     } catch (error) {
       if (error instanceof RequestFailure && error.status >= 400 && error.status < 500
-          && postingRejections.has(error.code)) {
+          && (postingRejections.has(error.code)
+            || (fixtureClone && error.status === 409 && fixtureCloneRejections.has(error.code)))) {
         throw new PostingRejected(error.message);
       }
       throw new Error(errorMessage(error), { cause: error });
