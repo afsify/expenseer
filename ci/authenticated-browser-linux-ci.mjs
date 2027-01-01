@@ -2125,6 +2125,11 @@ try {
 } catch(error) {
  console.error('BROWSER HOLD '+input.stage+' at '+current+' ('+
    (/^(?:Timed out |CDP timeout|browser terminated|Browser evaluation failed|debugger socket)/.test(error.message)?error.message:error.name)+')');
+
+ if(error?.name==='AssertionError' && typeof error.stack==='string'){
+  const location=/\n\s+at [^\r\n]*\/ci\/authenticated-browser-linux-ci\.mjs:(\d+):(\d+)\)?(?:\r?\n|$)/.exec(error.stack);
+  if(location) console.error('BROWSER ASSERTION LOCATION '+location[1]+':'+location[2]);
+ }
  process.exitCode=1;
 } finally {
  if(command&&connection?.readyState===WebSocket.OPEN) await command('Browser.close').catch(()=>{});
