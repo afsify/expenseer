@@ -30,7 +30,7 @@ jobs:
           printf '%s  %s\n' 'd93a3265538b7aacbc4d5de98565409eb1ae0e5758f17f2181f20725a4711455' web/m4/RealCurrencyTransfers.tsx | sha256sum --check --status
           printf '%s  %s\n' '27426b8a84c52be15d3103a1f3445ffbd2e6e5fa17ae46eb391e47ca2039177b' ci/m4-real-currency-transfer-browser-start.ts | sha256sum --check --status
           printf '%s  %s\n' '1eead4c50a4adab75e86c46d7a010541318177c692b872827c37feb276446c9d' tests/m4-real-currency-transfer-api-postgres.test.ts | sha256sum --check --status
-          printf '%s  %s\n' 'e07e75d8917367c5ea75ad6dfc6bea45b3eba6f155e1b5a640e9830fe91b23d3' ci/m4-real-currency-transfer-browser.mjs | sha256sum --check --status
+          printf '%s  %s\n' 'eb7b7c58042da10477049392d45e46dba8bdd1c15d7f3468a86f27a41b9cc6e1' ci/m4-real-currency-transfer-browser.mjs | sha256sum --check --status
           test "$(git hash-object server/config.ts)" = 687f24c4558545e649bc28fea1ff4818ce1e352d
           test "$(git hash-object server/m2/personal-export.ts)" = af288a38180d9febc8de86ca105370c4259649bd
           test "$(git hash-object server/m3/personal-xlsx.ts)" = b01b7fda74e501607423669eb00efaddc9497cb4

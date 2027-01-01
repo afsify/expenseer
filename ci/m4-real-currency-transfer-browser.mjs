@@ -1,4 +1,4 @@
-/* global process, Buffer, Blob, fetch, AbortSignal, WebSocket, console, setTimeout, clearTimeout, document, location, getComputedStyle, window, HTMLSelectElement, HTMLTextAreaElement, HTMLInputElement, Event, innerWidth, localStorage, sessionStorage, indexedDB, caches, navigator, Headers, crypto, HTMLAnchorElement, URL */
+/* global process, Buffer, Blob, fetch, AbortSignal, WebSocket, console, setTimeout, clearTimeout, document, location, getComputedStyle, window, HTMLSelectElement, HTMLTextAreaElement, HTMLInputElement, Event, innerWidth, localStorage, sessionStorage, indexedDB, caches, navigator, Headers, HTMLAnchorElement, URL */
 
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
