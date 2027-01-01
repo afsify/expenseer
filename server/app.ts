@@ -392,7 +392,10 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
   }
   if (!hosted && enableCategoryReports) {
     privateApi.get('/reports/categories', async (req, res: Res) => {
-      res.json(await readCategoryReport(pool, scope(res), req.query, !hosted && localTest && enableReportingExclusions));
+      const allocationAware = await isSyntheticSplitOwner(req, res);
+      const report = await readCategoryReport(pool, scope(res), req.query, !hosted && localTest && enableReportingExclusions,
+        allocationAware);
+      res.json(allocationAware ? { ...report, allocationAware: true } : report);
     });
   }
   if (!hosted && enableReconciliation) {

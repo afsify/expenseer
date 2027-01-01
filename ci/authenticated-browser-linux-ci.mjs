@@ -261,6 +261,12 @@ try {
    return result?.textContent.includes('Groceries')&&result.textContent.includes('₹12.05')
     &&result.textContent.includes('−₹12.05')&&result.textContent.includes('1 record');
   },'M2 exact category amount for one day');
+  assert.equal(await evaluate(async()=>{
+   const response=await fetch('/api/v1/reports/categories?'+new URLSearchParams({from:'2026-08-13T18:30:00.000Z',to:'2026-08-14T18:30:00.000Z'}));
+   if(response.status!==200) throw new Error('Missing ordinary report');
+   return 'allocationAware' in await response.json();
+  }),false);
+  assert.equal(await evaluate(()=>document.querySelector('section[aria-label="Category report results"]').textContent.includes('Expense category allocations are included.')),false);
   await nav('/app/reconciliation','Reconcile statements');
   const reconcile='section[aria-label="Statement balance comparison"]';
   await check(()=>[...document.querySelectorAll('section[aria-label="Statement balance comparison"] option')]
@@ -1566,6 +1572,44 @@ try {
   assert.ok((await evaluate(()=>window.splitPanelRequests)).every(r=>r.method==='GET'));
   pass('unsaved and cancelled draft controls never submit any mutation; archived committed allocation stays intact');
 
+  current='M3 split allocation-aware report before editing';
+  const istDay=value=>new Date(Date.parse(value)+19800000).toISOString().slice(0,10);
+  const reportDays=[istDay(fixture.source.occurredAt),istDay(cloned.detail.occurredAt)].sort();
+  const reportFrom=reportDays[0],reportThrough=reportDays[1];
+  const reportRange={from:new Date(reportFrom+'T00:00:00+05:30').toISOString(),
+   to:new Date(Date.parse(reportThrough+'T00:00:00+05:30')+86400000).toISOString()};
+  const reportSelector='section[aria-label="Category report results"]';
+  async function checkSplitReport(expected){
+   await nav('/app/reports/categories','Category reports');
+   await fill('section[aria-label="Report dates"] label:nth-of-type(1) input',reportFrom);
+   await fill('section[aria-label="Report dates"] label:nth-of-type(2) input',reportThrough);
+   await button('View report');
+   await check((selector,rows)=>{
+    const report=document.querySelector(selector);
+    if(!report?.getClientRects().length||!report.textContent.includes('Expense category allocations are included.')) return false;
+    return rows.every(([label,money,count])=>[...report.querySelectorAll('.category-row')].some(row=>
+     row.querySelector('strong')?.textContent===label&&row.querySelector('.money')?.textContent===money
+     &&row.querySelector('small')?.textContent===count+' '+(count===1?'record':'records')));
+   },'visible allocation-aware category report and exact contributions',reportSelector,expected);
+   const report=await evaluate(async range=>{
+    const response=await fetch('/api/v1/reports/categories?'+new URLSearchParams(range));
+    if(response.status!==200) throw new Error('Missing synthetic owner report');
+    return response.json();
+   },reportRange);
+   assert.equal(report.allocationAware,true);
+   assert.equal(report.ok,true);
+   for(const [name,money,count] of expected){
+    const group=report.groups.find(g=>g.categoryName===name);
+    assert.ok(group);
+    assert.equal(group.count,count);
+    assert.equal(group.amountPaise,BigInt(money.slice(1).replace('.','')).toString());
+   }
+   assert.equal(report.groups.filter(g=>g.kind==='expense').reduce((sum,g)=>sum+BigInt(g.amountPaise),0n).toString(),report.expensesPaise);
+   return report;
+  }
+  const reportBefore=await checkSplitReport([['Fictional split clone category A','₹2.06',2],
+   ['Fictional split clone category B','₹2.00',2],['Fictional panel history A','₹2.03',1],['Fictional panel history B','₹2.06',1]]);
+  await nav('/app/transactions','Activity');
   current='M3 split draft real stale version, explicit review and committed replay';
   const unchanged=await splitSnapshot();
   await panelOpen(fixture.source.notes,false,sourceId);
@@ -1623,6 +1667,13 @@ try {
   assert.notEqual(writes[1].key,writes[0].key);
   assert.deepEqual(writes[1].request,{version:3,allocations:replacement});
   assert.deepEqual(await splitSnapshot(),committedSave);
+  await panelClose();
+  current='M3 allocation-aware report after confirmed replacement';
+  const reportReplaced=await checkSplitReport([['Fictional split clone category A','₹2.04',2],['Fictional split clone category B','₹2.02',2]]);
+  for(const key of ['incomePaise','expensesPaise','netFlowPaise']) assert.equal(reportReplaced[key],reportBefore[key]);
+  await nav('/app/transactions','Activity');
+  await panelOpen(fixture.source.notes,false,sourceId);
+  await panelExpected(4,true,expectedRows);
 
   current='M3 split clear cancel and committed replay, no duplicate allocation effects';
   await button('Clear category split',panelSelector+' button');
@@ -1653,12 +1704,23 @@ try {
   assert.deepEqual(copyState,cloned.state);
   await panelClose();
   pass('actual split replacement and clear survive committed response loss with same request key and body; balances and clone unchanged');
+  current='M3 allocation-aware report after confirmed clear';
+  const reportCleared=await checkSplitReport([['Fictional split clone category A','₹3.06',2],['Fictional split clone category B','₹1.00',1]]);
+  for(const key of ['incomePaise','expensesPaise','netFlowPaise']) assert.equal(reportCleared[key],reportBefore[key]);
+  pass('actual category report reflects split replace and clear with exact per-category contributions and unchanged ledger totals');
   await storage();
   await signOut();
   pass('split amount conflict is deterministic; committed lost response retries exact key and copies allocations exactly once');
 
   current='M3 split clone second fictional owner isolation';
   await signIn(input.otherEmail,input.otherPassword);
+  const foreignReport=await evaluate(async range=>{
+   const response=await fetch('/api/v1/reports/categories?'+new URLSearchParams(range));
+   if(response.status!==200) throw new Error('Missing second synthetic owner report');
+   return response.json();
+  },reportRange);
+  assert.equal(foreignReport.allocationAware,true);
+  assert.equal(foreignReport.groups.some(group=>['Fictional split clone category A','Fictional split clone category B','Fictional panel history A','Fictional panel history B'].includes(group.categoryName)),false);
   const isolation=await evaluate(async (source,copy,body,note)=>{
    const identity=await (await fetch('/api/v1/auth/me')).json();
    const responses=await Promise.all([source,copy].flatMap(id=>[

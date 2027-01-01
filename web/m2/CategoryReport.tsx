@@ -41,6 +41,7 @@ export function CategoryReport() {
       {state.error && <p role="alert" className="error-message">{state.error}</p>}
     </section>
     {state.report && <section className="panel field-stack" aria-label="Category report results">
+      {state.report.allocationAware === true && <p>Expense category allocations are included. One split may contribute to multiple categories.</p>}
       <dl className="detail-list">
         <dt>Income</dt><dd><Money value={state.report.incomePaise} /></dd>
         <dt>Expenses</dt><dd><Money value={state.report.expensesPaise} /></dd>

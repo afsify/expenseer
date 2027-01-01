@@ -3,7 +3,7 @@ import { validLedgerDate } from '../../shared/money.ts';
 
 type Group = Readonly<{ categoryId: string; categoryName: string; kind: Direction; count: number; amountPaise: string }>;
 type Report = Readonly<{ incomePaise: string; expensesPaise: string; netFlowPaise: string; groups: readonly Group[];
-  reportingExclusions?: Readonly<{ count: number; amountPaise: string }> }>;
+  reportingExclusions?: Readonly<{ count: number; amountPaise: string }>; allocationAware?: true }>;
 type Dates = Readonly<{ from: string; through: string }>;
 type State = Readonly<{ dates: Dates; phase: 'idle' | 'loading' | 'ready' | 'empty' | 'error' | 'too-large';
   report?: Report; error?: string }>;
@@ -34,7 +34,11 @@ const badReport = () => new Error('Expenseer returned an incomplete or invalid c
 function readReport(value: unknown, range: ReturnType<typeof reportRange>): Report {
   if (!object(value) || value.ok !== true || value.from !== range.from || value.to !== range.to
       || !paise(value.incomePaise) || !paise(value.expensesPaise) || !paise(value.netFlowPaise)
-      || !Array.isArray(value.groups) || value.groups.length > 5000) throw badReport();
+      || !Array.isArray(value.groups) || ('allocationAware' in value && value.allocationAware !== true)) throw badReport();
+  // The API caps underlying rows at 5000. Its explicit synthetic allocation-aware response
+  // may contribute each expense to up to eight distinct category groups.
+  const maxContributions = value.allocationAware === true ? 40000 : 5000;
+  if (value.groups.length > maxContributions) throw badReport();
 
   let income = 0n;
   let expenses = 0n;
@@ -43,13 +47,13 @@ function readReport(value: unknown, range: ReturnType<typeof reportRange>): Repo
   const groups = (value.groups as unknown[]).map(raw => {
     if (!object(raw) || !categoryId(raw.categoryId) || (raw.kind !== 'income' && raw.kind !== 'expense')
         || typeof raw.categoryName !== 'string' || !raw.categoryName.trim() || raw.categoryName.length > 80
-        || typeof raw.count !== 'number' || !Number.isSafeInteger(raw.count) || raw.count < 1
+        || typeof raw.count !== 'number' || !Number.isSafeInteger(raw.count) || raw.count < 1 || raw.count > 5000
         || !paise(raw.amountPaise) || BigInt(raw.amountPaise) <= 0n) throw badReport();
     const id = raw.categoryId.toLowerCase();
     if (ids.has(id)) throw badReport();
     ids.add(id);
     rows += raw.count;
-    if (rows > 5000) throw badReport();
+    if (rows > maxContributions) throw badReport();
     if (raw.kind === 'income') income += BigInt(raw.amountPaise);
     else expenses += BigInt(raw.amountPaise);
     const group: Group = { categoryId: id, categoryName: raw.categoryName, kind: raw.kind,
@@ -62,13 +66,14 @@ function readReport(value: unknown, range: ReturnType<typeof reportRange>): Repo
   if ('reportingExclusions' in value) {
     const omitted = value.reportingExclusions;
     if (!object(omitted) || typeof omitted.count !== 'number' || !Number.isSafeInteger(omitted.count)
-        || omitted.count < 0 || rows + omitted.count > 5000 || !paise(omitted.amountPaise)
+        || omitted.count < 0 || omitted.count > 5000 || rows + omitted.count > maxContributions || !paise(omitted.amountPaise)
         || BigInt(omitted.amountPaise) < 0n || (omitted.count === 0) !== (BigInt(omitted.amountPaise) === 0n)) throw badReport();
     reportingExclusions = Object.freeze({ count: omitted.count, amountPaise: omitted.amountPaise });
   }
   return Object.freeze({ groups: Object.freeze(groups), incomePaise: value.incomePaise,
     expensesPaise: value.expensesPaise, netFlowPaise: value.netFlowPaise,
-    ...(reportingExclusions ? { reportingExclusions } : {}) });
+    ...(reportingExclusions ? { reportingExclusions } : {}),
+    ...(value.allocationAware === true ? { allocationAware: true as const } : {}) });
 }
 
 export function createReportController(load: Load) {

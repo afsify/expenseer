@@ -5,7 +5,7 @@ import { database } from '../server/db.ts';
 
 // This entry point is never used by normal or hosted startup.
 if (process.env.CI !== 'true' || process.env.GITHUB_ACTIONS !== 'true'
-    || process.env.GITHUB_REF !== 'refs/heads/m3-expense-category-split-mutation-qualification'
+    || process.env.GITHUB_REF !== 'refs/heads/m3-expense-category-split-report-qualification'
     || process.env.GITHUB_REF_TYPE !== 'branch' || process.platform !== 'linux' || process.getuid?.() === 0
     || (process.env.EXPENSEER_MODE !== undefined && process.env.EXPENSEER_MODE !== 'local')
     || process.env.NODE_ENV !== 'development' || process.env.EXPENSEER_LOCAL_TEST !== '1') {
@@ -32,7 +32,7 @@ try {
 }
 pool.on('error', () => { console.error('Disposable split browser fixture database closed.'); });
 const app = createApp({
-  pool, origin: config.origin, localTest: true, expenseSplitFixture: 'synthetic-only',
+  pool, origin: config.origin, localTest: true, expenseSplitFixture: 'synthetic-only', enableCategoryReports: true,
   staticDirectory: fileURLToPath(new URL('../dist/', import.meta.url)),
 });
 const server = app.listen(config.port, config.host, () => console.log('Disposable split browser fixture started.'));
