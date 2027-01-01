@@ -28,7 +28,7 @@ jobs:
 
 
 
-          printf '%s  %s\n' '76613f820e29455a53e6677fedcbf4e67c4fa50f7a614424da383f42270ac6bc' server/m4/combined-financial-inventory-fixture.ts | sha256sum --check --status
+          printf '%s  %s\n' '5dc402c99332e5122e205c8ff0697a337dc28016b96019f88ba5d51c6ea3dffa' server/m4/combined-financial-inventory-fixture.ts | sha256sum --check --status
           printf '%s  %s\n' 'cec005a1ccb6820099b19bf8553e5ab93fb02d40d561b65beab4632b49c58f3c' tests/m4-combined-financial-inventory-postgres.test.ts | sha256sum --check --status
           test "$(git hash-object server/m4/currency-export-guard.ts)" = a42908e607e9c19fa0b33a2be04de13bcf4a21b7
           test "$(git hash-object server/m4/personal-currency-export.ts)" = 53cb0228440d99483f4eed1e5a391d4b1fd1bc72
@@ -156,6 +156,7 @@ jobs:
           if ! TEST_DATABASE_URL="postgres://expenseer_test:$test_db@127.0.0.1:55432/expenseer_test" EXPENSEER_CI_M4_COMBINED_INVENTORY=1 node --experimental-test-isolation=none --test tests/m4-combined-financial-inventory-postgres.test.ts >"$work/m4.log" 2>&1; then
             grep -E '^# (tests|pass|fail|cancelled|skipped) [0-9]+$|^not ok [0-9]+ - combined financial inventory uses' "$work/m4.log" || true
             grep -E '^([[:space:]]*#[[:space:]]*)?M4_INVENTORY_DIAGNOSTIC fixture=[0-5] phase=read kind=(Error|TypeError|RangeError|ZodError|HttpError|DatabaseError|AssertionError|unknown) code=(combined_candidate_unavailable|not_found|42P01|42703|42P02|42P08|42804|42883|42601|22P02|22007|22008|22003|25006|42501|57014|25P02|08006|23503|23514|40001|40P01|unknown)$' "$work/m4.log" || true
+            grep -E '^([[:space:]]*#[[:space:]]*)?M4_INVENTORY_QUERY stage=(identity|schema|ledger_view|migration_names|owner|account_permit|pair_permit|capture_time|count_(workspace|accounts|categories|transactions|foreignOpeningAccounts|foreignTransferRecords|debts|repayments|holdings|valuations|statements|credits|labels|transactionLabels|monthlyBudgets|savingsGoals|plannedPayments|recurringReminders|transactionTemplates|savedHistoryFilters|categoryRules|reportingExclusionEvents|expenseCategorySplits|expenseCategoryAllocations|expenseCategorySplitEvents)|projection_(accounts|categories|transactions|foreignOpeningAccounts|foreignTransferRecords|debts|repayments|holdings|valuations|statements|credits)) phase=failure code=(42703|unknown)$' "$work/m4.log" || true
             grep -oE 'tests/m4-combined-financial-inventory-postgres\.test\.ts:[0-9]+:[0-9]+' "$work/m4.log" | head -n 5 || true
             exit 1
           fi

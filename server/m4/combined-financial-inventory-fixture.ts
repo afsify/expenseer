@@ -67,42 +67,59 @@ function requireProcess(){
     ||process.env.GITHUB_REF!=='refs/heads/m4-combined-financial-v4-inventory-qualification'||process.env.EXPENSEER_CI_M4_COMBINED_INVENTORY!=='1'
     ||process.env.DATABASE_URL!==undefined||process.platform!=='linux'||process.getuid?.()===0)throw new Error('Disposable combined inventory qualification required.');
 }
+type QueryStage='identity'|'schema'|'ledger_view'|'migration_names'|'owner'|'account_permit'|'pair_permit'|'capture_time'
+  | `count_${keyof typeof tables|'workspace'}` | `projection_${keyof typeof cap}`;
+/** Qualification-only diagnostic. Static labels and reviewed SQLSTATE only;
+ * no statement text, column value, scope ID, credentials or error message. */
+async function observedQuery<T>(stage:QueryStage,run:()=>Promise<T>){
+  console.error('M4_INVENTORY_QUERY stage='+stage+' phase=before code=none');
+  try{
+    const result=await run();
+    console.error('M4_INVENTORY_QUERY stage='+stage+' phase=after code=none');
+    return result;
+  }catch(error){
+    const rawCode=error instanceof Error&&'code' in error?error.code:undefined;
+    const code=rawCode==='42703'?'42703':'unknown';
+    console.error('M4_INVENTORY_QUERY stage='+stage+' phase=failure code='+code);
+    throw error;
+  }
+}
 async function requireReader(client:PoolClient,owner:Scope){
-  requireProcess();const ready=await client.query(`SELECT 1 FROM pg_catalog.pg_roles
+  requireProcess();const ready=await observedQuery('identity',()=>client.query(`SELECT 1 FROM pg_catalog.pg_roles
     WHERE rolname=current_user AND NOT rolsuper AND NOT rolbypassrls AND NOT rolcreatedb AND NOT rolcreaterole
     AND current_database()='expenseer_test' AND current_user='expenseer_test' AND current_user=session_user
     AND inet_server_addr()=inet '127.0.0.1' AND inet_server_port()=55432
     AND NOT has_database_privilege(current_user,'expenseer_dev','CONNECT')
-    AND current_setting('transaction_isolation')='repeatable read' AND current_setting('transaction_read_only')='on'`);
+    AND current_setting('transaction_isolation')='repeatable read' AND current_setting('transaction_read_only')='on'`));
   if(ready.rowCount!==1)throw new Error('Disposable read-only repeatable snapshot required.');
   const expected=[...Object.values(tables),...supportTables];
-  const relations=await client.query<{relation:string;kind:string}>(`SELECT q.relation,c.relkind AS kind FROM unnest($1::text[]) q(relation)
-    JOIN pg_catalog.pg_class c ON c.oid=pg_catalog.to_regclass(q.relation)`,[expected]);
+  const relations=await observedQuery('schema',()=>client.query<{relation:string;kind:string}>(`SELECT q.relation,c.relkind AS kind FROM unnest($1::text[]) q(relation)
+    JOIN pg_catalog.pg_class c ON c.oid=pg_catalog.to_regclass(q.relation)`,[expected]));
   if(relations.rows.length!==expected.length||relations.rows.some(r=>r.kind!=='r')||new Set(relations.rows.map(r=>r.relation)).size!==expected.length)unavailable();
-  const view=await client.query("SELECT 1 FROM pg_catalog.pg_class WHERE oid=pg_catalog.to_regclass('public.ledger_entries') AND relkind='v'");
+  const view=await observedQuery('ledger_view',()=>client.query("SELECT 1 FROM pg_catalog.pg_class WHERE oid=pg_catalog.to_regclass('public.ledger_entries') AND relkind='v'"));
   if(view.rowCount!==1)unavailable();
-  const names=(await client.query<{name:string}>('SELECT name FROM public.expenseer_migrations ORDER BY name')).rows.map(r=>r.name),baseline=await migrationNames();
+  const names=(await observedQuery('migration_names',()=>client.query<{name:string}>('SELECT name FROM public.expenseer_migrations ORDER BY name'))).rows.map(r=>r.name),baseline=await migrationNames();
   if(baseline.length!==12||JSON.stringify(baseline)!==JSON.stringify(names))unavailable();
-  const {rows}=await client.query(`SELECT w.id AS "workspaceId",m.user_id AS "userId",w.name,w.currency AS "currencyCode",w.locale,w.time_zone AS "timeZone",
+  const {rows}=await observedQuery('owner',()=>client.query(`SELECT w.id AS "workspaceId",m.user_id AS "userId",w.name,w.currency AS "currencyCode",w.locale,w.time_zone AS "timeZone",
     ${stamp('w.created_at')} AS "createdAt",m.show_archived_accounts AS "showArchivedAccounts"
     FROM public.workspaces w JOIN public.memberships m ON m.workspace_id=w.id
     JOIN public.users u ON u.id=m.user_id AND u.verified_at IS NOT NULL
     JOIN public.subscriptions s ON s.workspace_id=w.id AND s.plan_code='free' AND s.status='active'
     WHERE w.id=$1 AND m.user_id=$2 AND m.role='owner' AND right(u.email,13)='@example.test'
-    AND NOT EXISTS(SELECT 1 FROM public.operational_admins a WHERE a.user_id=m.user_id)`,[owner.workspaceId,owner.userId]);
+    AND NOT EXISTS(SELECT 1 FROM public.operational_admins a WHERE a.user_id=m.user_id)`,[owner.workspaceId,owner.userId]));
   if(rows.length!==1)missing('Combined inventory fixture');
   return rows[0] as unknown;
 }
-async function measuredCount(client:PoolClient,sql:string,workspaceId:string){
-  const {rows}=await client.query<{count:string}>(sql,[workspaceId]);
+async function measuredCount(client:PoolClient,sql:string,workspaceId:string,stage:keyof typeof tables|'workspace'){
+  const {rows}=await observedQuery(`count_${stage}`,()=>client.query<{count:string}>(sql,[workspaceId]));
   if(rows.length!==1||! /^(0|[1-9][0-9]{0,15})(?![\s\S])/.test(rows[0].count))unavailable();
   const n=Number(rows[0].count);if(!Number.isSafeInteger(n))unavailable();return n;
 }
 async function measuredInventory(client:PoolClient,owner:Scope){
-  const workspace=await measuredCount(client,'SELECT count(*)::text AS count FROM public.workspaces WHERE id=$1',owner.workspaceId);
+  const workspace=await measuredCount(client,'SELECT count(*)::text AS count FROM public.workspaces WHERE id=$1',owner.workspaceId,'workspace');
   const counts={} as Record<keyof typeof tables,number>;
   for(const key of Object.keys(tables) as (keyof typeof tables)[]){
-    counts[key]=await measuredCount(client,`SELECT count(*)::text AS count FROM ${tables[key]} WHERE workspace_id=$1`,owner.workspaceId);
+    counts[key]=await measuredCount(client,`SELECT count(*)::text AS count FROM ${tables[key]} WHERE workspace_id=$1`,owner.workspaceId,key);
   }
   return {workspace,...counts} satisfies Inventory;
 }
@@ -120,21 +137,21 @@ export async function readCombinedCandidateInSnapshot(client:PoolClient,raw:unkn
     if(!(key in cap)&&inventory[key]!==0)unavailable();
   }
   if(inventory.foreignOpeningAccounts||inventory.foreignTransferRecords){
-    const permit=await client.query("SELECT 1 FROM public.foreign_currency_release_permits WHERE workspace_id=$1 AND owner_user_id=$2 AND export_contract='personal-currency-v2'",[owner.workspaceId,owner.userId]);
+    const permit=await observedQuery('account_permit',()=>client.query("SELECT 1 FROM public.foreign_currency_release_permits WHERE workspace_id=$1 AND owner_user_id=$2 AND export_contract='personal-currency-v2'",[owner.workspaceId,owner.userId]));
     if(permit.rowCount!==1)unavailable();
     if(inventory.foreignTransferRecords){
-      const pairPermit=await client.query("SELECT 1 FROM public.foreign_currency_transfer_release_permits WHERE workspace_id=$1 AND owner_user_id=$2 AND export_contract='personal-currency-v3' AND account_export_contract='personal-currency-v2'",[owner.workspaceId,owner.userId]);
+      const pairPermit=await observedQuery('pair_permit',()=>client.query("SELECT 1 FROM public.foreign_currency_transfer_release_permits WHERE workspace_id=$1 AND owner_user_id=$2 AND export_contract='personal-currency-v3' AND account_export_contract='personal-currency-v2'",[owner.workspaceId,owner.userId]));
       if(pairPermit.rowCount!==1)unavailable();
     }
   }
   const rows={} as Record<keyof typeof cap,unknown[]>;
   for(const key of Object.keys(cap) as (keyof typeof cap)[]){
     if(inventory[key]>cap[key])unavailable();
-    const result=await client.query(selections[key],[owner.workspaceId,owner.userId,cap[key]+1]);
+    const result=await observedQuery(`projection_${key}`,()=>client.query(selections[key],[owner.workspaceId,owner.userId,cap[key]+1]));
     if(result.rows.length!==inventory[key])unavailable();rows[key]=result.rows;
   }
-  const time=await client.query<{capturedAt:string;manualAsOf:string}>(`SELECT ${stamp('transaction_timestamp()')} AS "capturedAt",
-    (transaction_timestamp() AT TIME ZONE 'UTC')::date::text AS "manualAsOf"`);
+  const time=await observedQuery('capture_time',()=>client.query<{capturedAt:string;manualAsOf:string}>(`SELECT ${stamp('transaction_timestamp()')} AS "capturedAt",
+    (transaction_timestamp() AT TIME ZONE 'UTC')::date::text AS "manualAsOf"`));
   if(time.rows.length!==1)unavailable();
   try{return buildCombinedFinancialCandidate(owner,{scope:owner,workspace,...time.rows[0],syntheticOnly:true,sameSnapshotConfirmed:true,inventoryMeasured:true,inventory,rows});}
   catch{unavailable();}
