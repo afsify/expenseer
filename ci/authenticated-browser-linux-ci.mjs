@@ -1636,6 +1636,43 @@ try {
    const absolute=BigInt(value)<0n?-BigInt(value):BigInt(value);
    return '₹'+(absolute/100n)+'.'+String(absolute%100n).padStart(2,'0');
   };
+  // Synthetic-only diagnostics: preserve requests and responses; retain no payloads, ids or credentials.
+  await evaluate(()=>{
+   const upstream=window.fetch.bind(window);
+   window.splitBudgetDiagnostic=null;
+   window.fetch=async(resource,options)=>{
+    const diagnostic=window.splitBudgetDiagnostic;
+    if(resource!=='/api/v1/budgets'||options?.method!=='PATCH'||!diagnostic) return upstream(resource,options);
+    const entry={monthMatches:false,status:null,code:'pending'};
+    diagnostic.requests++;
+    if(diagnostic.outcomes.length<3) diagnostic.outcomes.push(entry);
+    try{entry.monthMatches=JSON.parse(options.body).month===diagnostic.expectedMonth;}catch{}
+    try{
+     const response=await upstream(resource,options);
+     entry.status=response.status;
+     entry.code=response.ok?'ok':'other';
+     if(!response.ok){
+      const body=await response.clone().json().catch(()=>null);
+      const codes=['invalid_input','stale_version','budget_limit','archived_category','not_found','csrf_denied',
+       'origin_denied','sign_in_required','workspace_required','idempotency_mismatch','rate_limited','request_failed'];
+      if(codes.includes(body?.error?.code)) entry.code=body.error.code;
+     }
+     return response;
+    }catch(error){entry.code='network_error';throw error;}
+   };
+  });
+  function budgetControlState(selector,month,name){
+   const panel=document.querySelector(selector);
+   const form=panel?.querySelector('form.field-stack');
+   const category=form?.querySelector('select[name=categoryId]');
+   return {monthMatches:document.querySelector('input[type=month]')?.value===month,
+    selectedMatches:category?.selectedOptions[0]?.textContent===name,
+    formPresent:!!form,formValid:!!form?.matches(':valid'),
+    submitDisabled:!!form?.querySelector('button')?.disabled,
+    alertPresent:!!panel?.querySelector('[role="alert"]')};
+  }
+  const safeBudgetControl=state=>Object.fromEntries(['monthMatches','selectedMatches','formPresent','formValid',
+   'submitDisabled','alertPresent'].map(key=>[key,state?.[key]===true]));
   async function checkSplitBudgets(month,spent,create=false){
    // Always remount the existing budget page to read current ledger allocations.
    await nav('/app/transactions','Activity');
@@ -1648,9 +1685,29 @@ try {
       'available fictional budget category',splitBudgetPanel,name);
      await fill(splitBudgetPanel+' select[name=categoryId]',{text:name});
      await fill(splitBudgetPanel+' form.field-stack input[name=limit]',index===0?'2.00':'1.50');
-     await button('Set budget',splitBudgetPanel+' button');
-     await check((s,label)=>[...document.querySelectorAll(s+' h2')].some(h=>h.textContent===label),
-      'new fictional budget created',splitBudgetPanel,name);
+     await evaluate(expectedMonth=>{window.splitBudgetDiagnostic={expectedMonth,requests:0,outcomes:[]};},month);
+     const beforeControls=await evaluate(budgetControlState,splitBudgetPanel,month,name);
+     try{
+      await button('Set budget',splitBudgetPanel+' button');
+      await check((s,label)=>[...document.querySelectorAll(s+' h2')].some(h=>h.textContent===label),
+       'new fictional budget created',splitBudgetPanel,name);
+     }catch(error){
+      try{
+       const diagnostic=await evaluate(()=>({requests:window.splitBudgetDiagnostic?.requests,
+        outcomes:window.splitBudgetDiagnostic?.outcomes}));
+       const afterControls=await evaluate(budgetControlState,splitBudgetPanel,month,name);
+       const codes=['pending','ok','other','network_error','invalid_input','stale_version','budget_limit','archived_category',
+        'not_found','csrf_denied','origin_denied','sign_in_required','workspace_required','idempotency_mismatch','rate_limited','request_failed'];
+       const requests=Number.isSafeInteger(diagnostic?.requests)&&diagnostic.requests>=0?Math.min(diagnostic.requests,100):null;
+       const outcomes=Array.isArray(diagnostic?.outcomes)?diagnostic.outcomes.slice(0,3).map(entry=>({
+        monthMatches:entry?.monthMatches===true,
+        status:Number.isInteger(entry?.status)&&entry.status>=100&&entry.status<=599?entry.status:null,
+        code:codes.includes(entry?.code)?entry.code:'other'})):[];
+       console.error('BROWSER BUDGET DIAGNOSTIC '+JSON.stringify({requests,outcomes,
+        before:safeBudgetControl(beforeControls),after:safeBudgetControl(afterControls)}));
+      }catch{console.error('BROWSER BUDGET DIAGNOSTIC unavailable');}
+      throw error;
+     }
     }
    }
    const limits=['200','150'];
