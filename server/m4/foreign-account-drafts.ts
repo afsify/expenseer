@@ -21,16 +21,16 @@ type DraftRow = { id: string; name: string; kind: typeof accountKinds[number]; c
   minorDigits: QuoteMinorDigits; openingMinor: string };
 const fields = 'id, name, kind, currency_code AS "currencyCode", minor_digits AS "minorDigits", opening_minor::text AS "openingMinor"';
 
-function requireFixtureProcess() {
+export function requireFixtureProcess() {
   if (process.env.CI !== 'true' || process.env.GITHUB_ACTIONS !== 'true'
-      || process.env.GITHUB_REF !== 'refs/heads/m4-foreign-account-draft-qualification'
+      || !['refs/heads/m4-foreign-account-draft-qualification', 'refs/heads/m4-foreign-transfer-qualification'].includes(process.env.GITHUB_REF ?? '')
       || process.env.GITHUB_REF_TYPE !== 'branch' || process.env.EXPENSEER_CI_M4_FOREIGN_DRAFTS !== '1'
       || process.platform !== 'linux' || process.getuid?.() === 0) {
     throw new Error('Foreign account draft rehearsal is unavailable.');
   }
 }
 
-async function requireFixtureDatabase(client: PoolClient) {
+export async function requireFixtureDatabase(client: PoolClient) {
   const identity = await client.query(`SELECT 1 WHERE current_database() = 'expenseer_test'
     AND current_user = 'expenseer_test' AND session_user = current_user
     AND inet_server_addr() = inet '127.0.0.1' AND inet_server_port() = 55432
@@ -39,7 +39,7 @@ async function requireFixtureDatabase(client: PoolClient) {
   if (identity.rowCount !== 1) throw new Error('Foreign account draft rehearsal is unavailable.');
 }
 
-async function requireOwner(client: PoolClient, scope: Scope) {
+export async function requireOwner(client: PoolClient, scope: Scope) {
   const owner = await client.query(`SELECT 1 FROM public.memberships WHERE workspace_id = $1
     AND user_id = $2 AND role = 'owner'`, [scope.workspaceId, scope.userId]);
   if (owner.rowCount !== 1) missing('Foreign account draft');
