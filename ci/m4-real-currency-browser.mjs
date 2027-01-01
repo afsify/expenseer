@@ -1,4 +1,4 @@
-/* global process, Buffer, fetch, AbortSignal, WebSocket, console, setTimeout, clearTimeout, document, location, getComputedStyle, window, HTMLSelectElement, HTMLTextAreaElement, HTMLInputElement, Event, innerWidth, localStorage, sessionStorage, indexedDB, caches, navigator, Headers, crypto, HTMLAnchorElement, URL */
+/* global process, Buffer, Blob, fetch, AbortSignal, WebSocket, console, setTimeout, clearTimeout, document, location, getComputedStyle, window, HTMLSelectElement, HTMLTextAreaElement, HTMLInputElement, Event, innerWidth, localStorage, sessionStorage, indexedDB, caches, navigator, Headers, crypto, HTMLAnchorElement, URL */
 
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -289,20 +289,29 @@ try {
   pass('authenticated real KWD signed opening, exact minor units, rejected precision, lost committed response and same-key/body retry after in-app navigation; INR unchanged');
   current='actual currency aware attachment and mobile layout';
   await evaluate(()=>{
-   const upstream=window.fetch.bind(window);
    window.realJsonDownload=null;
+   const blobs=new Map();
+   const create=URL.createObjectURL.bind(URL);
+   URL.createObjectURL=function(blob){
+    const href=create(blob);
+    if(blob instanceof Blob) blobs.set(href,blob);
+    return href;
+   };
    const click=HTMLAnchorElement.prototype.click;
    HTMLAnchorElement.prototype.click=function(){
     if(this.download==='expenseer-personal-currency-v2.json'&&this.href.startsWith('blob:')){
-     window.realJsonDownload={filename:this.download,blob:true,body:null};
-     void upstream(this.href).then(response=>response.json()).then(body=>{window.realJsonDownload.body=body;});
+     const file=blobs.get(this.href);
+     const captured={filename:this.download,blob:Boolean(file),body:null,parseFailed:!file};
+     window.realJsonDownload=captured;
+     if(file) void file.text().then(text=>JSON.parse(text)).then(body=>{captured.body=body;}).catch(()=>{captured.parseFailed=true;});
      return;
     }
     return click.call(this);
    };
   });
   await button('Download currency-aware JSON',exportPanel+' button');
-  await check(s=>document.querySelector(s)?.innerText.includes('Currency-aware JSON download started.')&&Boolean(window.realJsonDownload?.body),'actual JSON file initiated and parsed',exportPanel);
+  await check(s=>document.querySelector(s)?.innerText.includes('Currency-aware JSON download started.'),'actual JSON download initiated',exportPanel);
+  await check(()=>Boolean(window.realJsonDownload?.body)||window.realJsonDownload?.parseFailed===true,'actual linked Blob captured and parsed');
   const download=await evaluate(()=>window.realJsonDownload);
   assert.equal(download.filename,'expenseer-personal-currency-v2.json');assert.equal(download.blob,true);
   assert.equal(download.body.format,'personal-currency-v2');

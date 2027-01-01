@@ -26,7 +26,7 @@ jobs:
           test "$(id -u)" -ne 0
           test ! -e .env && test ! -L .env
           printf '%s  %s\n' '784c97974fa60fe50264027e13f668e653b34545d2a6e0a43af2a56f84204b2c' ci/m4-real-currency-browser-start.ts | sha256sum --check --status
-          printf '%s  %s\n' 'c93760ae39a868c747e0ff9728ea3776c5127f18ed12fd5b7164bb4619497224' ci/m4-real-currency-browser.mjs | sha256sum --check --status
+          printf '%s  %s\n' '1275f6d8a15bd9e14163b387a2f59c33c2953d357fd287ebcc528533daa85a24' ci/m4-real-currency-browser.mjs | sha256sum --check --status
           printf '%s  %s\n' '99aa810311fc656ca8454007322e4bdeaaa831f77285b971e37f4a02bb33c06b' docs/M4_FOREIGN_CURRENCY_RELEASE.md | sha256sum --check --status
           printf '%s  %s\n' '3acec60e544929166cf565742e1e0b6f5822d0137f6474a8515c9e0f4cfae122' server/app.ts | sha256sum --check --status
           printf '%s  %s\n' '82655608cfd4d608437e1bbc8f9787412a3a5f455b7b3c98b71667195e6cd6bc' server/m4/foreign-currency-accounts.ts | sha256sum --check --status
