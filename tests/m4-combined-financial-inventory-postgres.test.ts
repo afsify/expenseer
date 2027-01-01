@@ -20,7 +20,7 @@ import type { PoolClient } from 'pg';
 
 test('combined financial inventory uses one independent disposable read-only workspace snapshot',async()=>{
   assert.equal(process.env.CI,'true');assert.equal(process.env.GITHUB_ACTIONS,'true');assert.equal(process.env.GITHUB_REF_TYPE,'branch');
-  assert.equal(process.env.GITHUB_REF,'refs/heads/m4-combined-financial-v4-planning-qualification');
+  assert.equal(process.env.GITHUB_REF,'refs/heads/m4-combined-financial-v4-recurring-templates-qualification');
   assert.equal(process.env.EXPENSEER_CI_M4_COMBINED_INVENTORY,'1');
   const url=localDatabaseUrl(process.env.TEST_DATABASE_URL,'expenseer_test'),target=new URL(url);
   assert.equal(target.hostname,'127.0.0.1');assert.equal(target.port,'55432');assert.equal(target.username,'expenseer_test');assert.match(target.password,/^[A-F0-9]{48}$/);
@@ -59,6 +59,9 @@ test('combined financial inventory uses one independent disposable read-only wor
     const tx=await inTransaction(pool,c=>createTransaction(c,ledgerOwner.workspaceId,{kind:'transfer',accountId:cash.id,destinationId:card.id,amount:'10.01',occurredAt:'2026-08-01T00:00:00.000Z',notes:'Fictional transfer'}));
     const spent=await inTransaction(pool,c=>createTransaction(c,ledgerOwner.workspaceId,{kind:'expense',accountId:card.id,categoryId:category.id,amount:'2.00',occurredAt:'2026-08-02T00:00:00.000Z',notes:'Fictional expense'}));
     assert.ok(tx.id&&spent.id);
+    // Historical template versions remain valid evidence even after edits.
+    await pool.query('UPDATE public.accounts SET version=2 WHERE workspace_id=$1 AND id=$2',[ledgerOwner.workspaceId,card.id]);
+    await pool.query('UPDATE public.categories SET version=2 WHERE workspace_id=$1 AND id=$2',[ledgerOwner.workspaceId,category.id]);
     // Existing services are not enabled for this branch. Only explicit
     // disposable test seeding, one mutually exclusive domain per owner,
     // using the unchanged shared lock and all-domain empty guard before insert.
@@ -171,24 +174,43 @@ test('combined financial inventory uses one independent disposable read-only wor
       });
       const pinned=JSON.parse(await readCombinedCandidateInSnapshot(client,ledgerOwner));assert.deepEqual(pinned.inventory,initial);
       assert.deepEqual(pinned.inrLedger.transactionLabels,labeled.inrLedger.transactionLabels);
-      assert.deepEqual(pinned.planning,{currencyCode:'INR',minorDigits:2,monthlyBudgets:[],savingsGoals:[],plannedPayments:[]});
+      assert.deepEqual(pinned.planning,{currencyCode:'INR',minorDigits:2,monthlyBudgets:[],savingsGoals:[],plannedPayments:[],recurringReminders:[],transactionTemplates:[]});
     },true);
     const planned=JSON.parse(await readCombinedCandidate(pool,ledgerOwner));
     assert.equal(planned.inventory.monthlyBudgets,1);assert.equal(planned.inventory.savingsGoals,1);assert.equal(planned.inventory.plannedPayments,2);
     assert.deepEqual(planned.planning,{currencyCode:'INR',minorDigits:2,monthlyBudgets:[{categoryId:category.id,categoryKind:'expense',month:'2026-08',limitPaise:'9000000000000000',version:2}],
       savingsGoals:[{id:goalId,title:'Fictional goal',targetPaise:'1000',savedPaise:'1500',targetDate:null,archivedAt:archive,version:3}],
       plannedPayments:[{id:paymentId,title:'Fictional planned payment',amountPaise:'999',dueDate:'2099-12-31',note:'=Fictional note',status:'planned',version:1},
-        {id:cancelledId,title:'Fictional cancelled payment',amountPaise:'500',dueDate:'2026-08-01',note:'',status:'cancelled',version:2}].sort((a,b)=>a.id.localeCompare(b.id))});
+        {id:cancelledId,title:'Fictional cancelled payment',amountPaise:'500',dueDate:'2026-08-01',note:'',status:'cancelled',version:2}].sort((a,b)=>a.id.localeCompare(b.id)),recurringReminders:[],transactionTemplates:[]});
     assert.deepEqual(planned.inrLedger,labeled.inrLedger);
-    // Remaining omitted data must still fail closed in a fresh snapshot.
+    // Actual persisted reminder and template snapshots, no posting or scheduler.
+    const reminderId=randomUUID(),templateId=randomUUID();
+    await pool.query("INSERT INTO public.recurring_reminders(workspace_id,id,title,amount_paise,anchor_day,next_due_date) VALUES($1,$2,'Fictional foreign reminder',100,1,'2026-09-01')",[denied.workspaceId,randomUUID()]);
+    await assert.rejects(pool.query("INSERT INTO public.transaction_templates(workspace_id,id,title,kind,account_id,account_version,category_id,category_version,amount_paise) VALUES($1,$2,'Fictional foreign template','expense',$3,1,$4,1,100)",[denied.workspaceId,randomUUID(),card.id,category.id]),{code:'23503'});
     await inTransaction(pool,async client=>{
-      const initial=await probeCombinedInventoryInSnapshot(client,ledgerOwner);assert.equal(initial.recurringReminders,0);
-      await pool.query("INSERT INTO public.recurring_reminders(workspace_id,id,title,amount_paise,anchor_day,next_due_date) VALUES($1,$2,'Fictional omitted reminder',100,1,'2026-09-01')",[ledgerOwner.workspaceId,randomUUID()]);
+      const initial=await probeCombinedInventoryInSnapshot(client,ledgerOwner);assert.equal(initial.recurringReminders,0);assert.equal(initial.transactionTemplates,0);
+      await inTransaction(pool,async writer=>{
+        await writer.query("INSERT INTO public.recurring_reminders(workspace_id,id,title,amount_paise,note,anchor_day,next_due_date,last_completed_due_date,archived_at,version) VALUES($1,$2,'Fictional reminder',9000000000000000,'=Fictional note',31,'2026-02-28','2026-01-31',$3,3)",[ledgerOwner.workspaceId,reminderId,archive]);
+        await writer.query("INSERT INTO public.transaction_templates(workspace_id,id,title,kind,account_id,account_version,category_id,category_version,amount_paise,notes,archived_at,version) VALUES($1,$2,'Fictional template','expense',$3,1,$4,1,1001,'=Fictional note',$5,2)",[ledgerOwner.workspaceId,templateId,card.id,category.id,archive]);
+      });
       const pinned=JSON.parse(await readCombinedCandidateInSnapshot(client,ledgerOwner));assert.deepEqual(pinned.inventory,initial);assert.deepEqual(pinned.planning,planned.planning);
+    },true);
+    const recurring=JSON.parse(await readCombinedCandidate(pool,ledgerOwner));
+    assert.equal(recurring.inventory.recurringReminders,1);assert.equal(recurring.inventory.transactionTemplates,1);
+    assert.deepEqual(recurring.planning,{...planned.planning,recurringReminders:[{id:reminderId,title:'Fictional reminder',amountPaise:'9000000000000000',note:'=Fictional note',anchorDay:31,nextDueDate:'2026-02-28',lastCompletedDueDate:'2026-01-31',archivedAt:archive,version:3}],
+      transactionTemplates:[{id:templateId,title:'Fictional template',kind:'expense',accountId:card.id,accountVersion:1,categoryId:category.id,categoryVersion:1,amountPaise:'1001',notes:'=Fictional note',archivedAt:archive,version:2}]});
+    assert.deepEqual(recurring.inrLedger,planned.inrLedger);
+    assert.equal(recurring.inrLedger.accounts.find((a:{id:string})=>a.id===card.id).version,2);
+    assert.equal(recurring.inrLedger.categories.find((c:{id:string})=>c.id===category.id).version,2);
+    // A remaining omitted table must still be refused in a fresh snapshot.
+    await inTransaction(pool,async client=>{
+      const initial=await probeCombinedInventoryInSnapshot(client,ledgerOwner);assert.equal(initial.savedHistoryFilters,0);
+      await pool.query("INSERT INTO public.saved_history_filters(workspace_id,user_id,id,name,filters) VALUES($1,$2,$3,'Fictional omitted filter','{}'::jsonb)",[ledgerOwner.workspaceId,ledgerOwner.userId,randomUUID()]);
+      const pinned=JSON.parse(await readCombinedCandidateInSnapshot(client,ledgerOwner));assert.deepEqual(pinned.inventory,initial);assert.deepEqual(pinned.planning,recurring.planning);
     },true);
     await assert.rejects(readCombinedCandidate(pool,ledgerOwner),{code:'combined_candidate_unavailable'});
     const unrelated=await inTransaction(pool,c=>probeCombinedInventoryInSnapshot(c,empty),true);
-    assert.equal(unrelated.labels,0);assert.equal(unrelated.transactionLabels,0);assert.equal(unrelated.monthlyBudgets,0);assert.equal(unrelated.savingsGoals,0);assert.equal(unrelated.plannedPayments,0);assert.equal(unrelated.recurringReminders,0);
+    assert.equal(unrelated.labels,0);assert.equal(unrelated.transactionLabels,0);assert.equal(unrelated.monthlyBudgets,0);assert.equal(unrelated.savingsGoals,0);assert.equal(unrelated.plannedPayments,0);assert.equal(unrelated.recurringReminders,0);assert.equal(unrelated.transactionTemplates,0);assert.equal(unrelated.savedHistoryFilters,0);
     assert.equal(await readPersonalCsv(pool,empty),beforeSchemas);
   }finally{await pool.end();}
 });

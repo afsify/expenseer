@@ -42,6 +42,13 @@ const planningTitle=z.string().refine(v=>{const n=[...v.replace(/^ +| +$/g,'')].
 const monthlyBudget=scope.extend({categoryId:id,categoryKind:z.literal('expense'),month,limitPaise:positive,version});
 const savingsGoal=scope.extend({id,title:planningTitle,targetPaise:positive,savedPaise:nonnegative,targetDate:planningDate.nullable(),archivedAt:timestamp.nullable(),version});
 const plannedPayment=scope.extend({id,title:planningTitle,amountPaise:positive,dueDate:planningDate,note:z.string().refine(v=>[...v].length<=300&&!v.includes('\0')),status:z.enum(['planned','completed','cancelled']),version});
+// Persisted monthly reminder anchor and historical template references only.
+// No scheduler, inferred payment, forecast or template execution.
+const recurringReminder=scope.extend({id,title:planningTitle,amountPaise:positive,note:z.string().refine(v=>[...v].length<=300&&!v.includes('\0')),
+  anchorDay:z.number().int().min(1).max(31),nextDueDate:planningDate,lastCompletedDueDate:planningDate.nullable(),archivedAt:timestamp.nullable(),version})
+  .refine(r=>r.lastCompletedDueDate===null||r.lastCompletedDueDate<r.nextDueDate);
+const transactionTemplate=scope.extend({id,title:planningTitle,kind:z.enum(directions),accountId:id,accountVersion:version,categoryId:id,categoryVersion:version,
+  amountPaise:positive,notes:z.string().refine(v=>[...v].length<=500&&!v.includes('\0')),archivedAt:timestamp.nullable(),version});
 const foreignAccount=scope.extend({id,name,kind:z.enum(accountKinds),currencyCode:currency,minorDigits:digits,openingMinor:signed,version,archivedAt:timestamp.nullable(),createdAt:timestamp});
 const foreignTransfer=scope.extend({id,sourceId:id,targetId:id,sourceCurrency:currency,targetCurrency:currency,sourceDigits:digits,targetDigits:digits,
   debitMinor:negative,creditMinor:positive,rateTargetMajorPerSourceMajor:z.string().max(22),rounded:z.boolean(),occurredAt:timestamp,recordedAt:timestamp});
@@ -51,23 +58,25 @@ const holding=scope.extend({id,label:name,acquiredDate:date,historicalCostPaise:
 const valuation=scope.extend({id,holdingId:id,date,recordedValuePaise:nonnegative});
 const statement=scope.extend({id,accountId:id,periodStart:date,periodEnd:date,dueDate:date,billedAmountPaise:nonnegative,billedPrincipalPaise:nonnegative.nullable(),minimumDueAtIssuePaise:nonnegative.nullable()});
 const credit=scope.extend({id,accountId:id,statementId:id,creditedDate:date,amountCreditedPaise:positive});
-const caps={accounts:1000,categories:1000,transactions:5000,labels:1000,transactionLabels:50000,monthlyBudgets:10000,savingsGoals:1000,plannedPayments:5000,foreignOpeningAccounts:1000,foreignTransferRecords:1000,
+const caps={accounts:1000,categories:1000,transactions:5000,labels:1000,transactionLabels:50000,monthlyBudgets:10000,savingsGoals:1000,plannedPayments:5000,recurringReminders:5000,transactionTemplates:5000,foreignOpeningAccounts:1000,foreignTransferRecords:1000,
   debts:100,repayments:1000,holdings:100,valuations:1000,statements:120,credits:1000} as const;
 const count=(max:number)=>z.number().int().min(0).max(max);
 const inventory=z.strictObject({
   workspace:z.literal(1),accounts:count(caps.accounts),categories:count(caps.categories),transactions:count(caps.transactions),
   labels:count(caps.labels),transactionLabels:count(caps.transactionLabels),monthlyBudgets:count(caps.monthlyBudgets),savingsGoals:count(caps.savingsGoals),plannedPayments:count(caps.plannedPayments),
+  recurringReminders:count(caps.recurringReminders),transactionTemplates:count(caps.transactionTemplates),
   foreignOpeningAccounts:count(caps.foreignOpeningAccounts),foreignTransferRecords:count(caps.foreignTransferRecords),
   debts:count(caps.debts),repayments:count(caps.repayments),holdings:count(caps.holdings),valuations:count(caps.valuations),
   statements:count(caps.statements),credits:count(caps.credits),
   // These existing personal-data tables are NOT in v2/v3 or this candidate.
   // A complete candidate cannot be produced if any is nonempty or unmeasured.
-  recurringReminders:z.literal(0),transactionTemplates:z.literal(0),savedHistoryFilters:z.literal(0),categoryRules:z.literal(0),
+  savedHistoryFilters:z.literal(0),categoryRules:z.literal(0),
   reportingExclusionEvents:z.literal(0),expenseCategorySplits:z.literal(0),expenseCategoryAllocations:z.literal(0),expenseCategorySplitEvents:z.literal(0),
 });
 const rows=z.strictObject({accounts:z.array(account).max(caps.accounts),categories:z.array(category).max(caps.categories),transactions:z.array(transaction).max(caps.transactions),
   labels:z.array(label).max(caps.labels),transactionLabels:z.array(transactionLabel).max(caps.transactionLabels),
   monthlyBudgets:z.array(monthlyBudget).max(caps.monthlyBudgets),savingsGoals:z.array(savingsGoal).max(caps.savingsGoals),plannedPayments:z.array(plannedPayment).max(caps.plannedPayments),
+  recurringReminders:z.array(recurringReminder).max(caps.recurringReminders),transactionTemplates:z.array(transactionTemplate).max(caps.transactionTemplates),
   foreignOpeningAccounts:z.array(foreignAccount).max(caps.foreignOpeningAccounts),foreignTransferRecords:z.array(foreignTransfer).max(caps.foreignTransferRecords),
   debts:z.array(debt).max(caps.debts),repayments:z.array(repayment).max(caps.repayments),holdings:z.array(holding).max(caps.holdings),
   valuations:z.array(valuation).max(caps.valuations),statements:z.array(statement).max(caps.statements),credits:z.array(credit).max(caps.credits)});
@@ -100,6 +109,8 @@ export function buildCombinedFinancialCandidate(rawOwner:unknown,rawInput:unknow
   const labels=mapById(r.labels),transactions=mapById(r.transactions);
   for(const link of r.transactionLabels)if(!labels.has(link.labelId)||!transactions.has(link.transactionId))fail();
   for(const budget of r.monthlyBudgets)if(categories.get(budget.categoryId)?.kind!==budget.categoryKind)fail();
+  // Stored reference versions may legitimately be stale after account/category edits.
+  for(const template of r.transactionTemplates)if(!accounts.has(template.accountId)||categories.get(template.categoryId)?.kind!==template.kind)fail();
   for(const tx of r.transactions){
     if(!accounts.has(tx.accountId))fail();
     const amount=BigInt(tx.amountMinor);
@@ -144,7 +155,7 @@ export function buildCombinedFinancialCandidate(rawOwner:unknown,rawInput:unknow
     inrLedger:{currencyCode:'INR' as const,minorDigits:2 as const,accounts:order(r.accounts).map(withoutScope),categories:order(r.categories).map(withoutScope),transactions:order(r.transactions).map(withoutScope),
       labels:order(r.labels).map(withoutScope),transactionLabels:[...r.transactionLabels].sort((a,b)=>a.transactionId.localeCompare(b.transactionId)||a.labelId.localeCompare(b.labelId)).map(withoutScope)},
     planning:{currencyCode:'INR' as const,minorDigits:2 as const,monthlyBudgets:[...r.monthlyBudgets].sort((a,b)=>a.month.localeCompare(b.month)||a.categoryId.localeCompare(b.categoryId)).map(withoutScope),
-      savingsGoals:order(r.savingsGoals).map(withoutScope),plannedPayments:order(r.plannedPayments).map(withoutScope)},
+      savingsGoals:order(r.savingsGoals).map(withoutScope),plannedPayments:order(r.plannedPayments).map(withoutScope),recurringReminders:order(r.recurringReminders).map(withoutScope),transactionTemplates:order(r.transactionTemplates).map(withoutScope)},
     foreignOpeningAccounts:order(r.foreignOpeningAccounts).map(withoutScope),foreignTransferRecords:order(r.foreignTransferRecords).map(withoutScope),foreignAccountProjections:foreignProjections,
     manualDebt:{currencyCode:'INR' as const,minorDigits:2 as const,debts:order(r.debts).map(withoutScope),repayments:order(r.repayments).map(withoutScope),projections:debtProjections},
     manualInvestment:{currencyCode:'INR' as const,minorDigits:2 as const,holdings:order(r.holdings).map(withoutScope),valuations:order(r.valuations).map(withoutScope),projection:investmentProjection},

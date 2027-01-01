@@ -7,7 +7,7 @@ import { HttpError,missing } from '../error.ts';
 
 const scopeInput=z.strictObject({workspaceId:z.uuid().transform(v=>v.toLowerCase()),userId:z.uuid().transform(v=>v.toLowerCase())});
 type Scope=z.infer<typeof scopeInput>;
-const cap={accounts:1000,categories:1000,transactions:5000,labels:1000,transactionLabels:50000,monthlyBudgets:10000,savingsGoals:1000,plannedPayments:5000,foreignOpeningAccounts:1000,foreignTransferRecords:1000,
+const cap={accounts:1000,categories:1000,transactions:5000,labels:1000,transactionLabels:50000,monthlyBudgets:10000,savingsGoals:1000,plannedPayments:5000,recurringReminders:5000,transactionTemplates:5000,foreignOpeningAccounts:1000,foreignTransferRecords:1000,
   debts:100,repayments:1000,holdings:100,valuations:1000,statements:120,credits:1000} as const;
 const tables={
   accounts:'public.accounts',categories:'public.categories',transactions:'public.transactions',
@@ -48,6 +48,12 @@ const selections={
     FROM public.savings_goals WHERE workspace_id=$1 ORDER BY id LIMIT $3`,
   plannedPayments:`SELECT ${ws},id,title,amount_paise::text AS "amountPaise",due_date::text AS "dueDate",note,status,version
     FROM public.planned_payments WHERE workspace_id=$1 ORDER BY id LIMIT $3`,
+  recurringReminders:`SELECT ${ws},id,title,amount_paise::text AS "amountPaise",note,anchor_day::integer AS "anchorDay",next_due_date::text AS "nextDueDate",
+    last_completed_due_date::text AS "lastCompletedDueDate",${stamp('archived_at')} AS "archivedAt",version
+    FROM public.recurring_reminders WHERE workspace_id=$1 ORDER BY id LIMIT $3`,
+  transactionTemplates:`SELECT ${ws},id,title,kind,account_id AS "accountId",account_version AS "accountVersion",category_id AS "categoryId",category_version AS "categoryVersion",
+    amount_paise::text AS "amountPaise",notes,${stamp('archived_at')} AS "archivedAt",version
+    FROM public.transaction_templates WHERE workspace_id=$1 ORDER BY id LIMIT $3`,
   foreignOpeningAccounts:`SELECT ${owned},id,name,kind,currency_code AS "currencyCode",minor_digits AS "minorDigits",opening_minor::text AS "openingMinor",
     version,${stamp('archived_at')} AS "archivedAt",${stamp('created_at')} AS "createdAt"
     FROM public.foreign_currency_accounts WHERE workspace_id=$1 AND owner_user_id=$2 ORDER BY id LIMIT $3`,
@@ -72,7 +78,7 @@ const selections={
 function unavailable():never{throw new HttpError(422,'combined_candidate_unavailable','A complete declared synthetic financial record candidate is unavailable.');}
 function requireProcess(){
   if(process.env.CI!=='true'||process.env.GITHUB_ACTIONS!=='true'||process.env.GITHUB_REF_TYPE!=='branch'
-    ||process.env.GITHUB_REF!=='refs/heads/m4-combined-financial-v4-planning-qualification'||process.env.EXPENSEER_CI_M4_COMBINED_INVENTORY!=='1'
+    ||process.env.GITHUB_REF!=='refs/heads/m4-combined-financial-v4-recurring-templates-qualification'||process.env.EXPENSEER_CI_M4_COMBINED_INVENTORY!=='1'
     ||process.env.DATABASE_URL!==undefined||process.platform!=='linux'||process.getuid?.()===0)throw new Error('Disposable combined inventory qualification required.');
 }
 type QueryStage='identity'|'schema'|'ledger_view'|'migration_names'|'owner'|'account_permit'|'pair_permit'|'capture_time'
