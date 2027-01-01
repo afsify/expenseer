@@ -31,7 +31,7 @@ test('exports linked archived and voided records with exact money, CSV escaping,
   }
 });
 
-function fixture(envelope: unknown) {
+function fixture(envelope: unknown, currencyState: 'absent' | 'empty' | 'present' | 'error' = 'absent') {
   const events: string[] = [];
   const pool = { async connect() {
     return {
@@ -39,6 +39,15 @@ function fixture(envelope: unknown) {
         if (sql === 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY' || sql === 'COMMIT' || sql === 'ROLLBACK') {
           events.push(sql);
           return { rows: [] };
+        }
+        if (sql.includes("pg_catalog.to_regclass('public.foreign_currency_accounts')")) {
+          events.push('currency-schema'); return { rows: [{ present: currencyState !== 'absent' }] };
+        }
+        if (sql.includes('SELECT EXISTS (SELECT 1 FROM public.foreign_currency_accounts')) {
+          assert.deepEqual(params, [workspaceId]);
+          events.push('currency-records');
+          if (currencyState === 'error') throw new Error('Read denied');
+          return { rows: [{ present: currencyState === 'present' }] };
         }
         assert.equal((sql.match(/WHERE workspace_id = \$1::uuid/g) ?? []).length, 3);
         assert.deepEqual(params, [workspaceId, 1001, 1001, 5001]);
@@ -57,11 +66,23 @@ const begin = 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY';
 test('returns a header-only file for an empty workspace and never exposes incomplete or foreign results', async () => {
   const valid = fixture(empty);
   assert.equal((await readPersonalCsv(valid.pool, scope)).split('\r\n').length, 2);
-  assert.deepEqual(valid.events, [begin, 'snapshot', 'COMMIT', 'release']);
+  assert.deepEqual(valid.events, [begin, 'currency-schema', 'snapshot', 'COMMIT', 'release']);
   for (const envelope of [{ ...empty, workspaceId: id(9) }, { ...empty, transactions: Array(5001).fill(transaction) },
     { ...empty, accounts: [{ ...account, openingPaise: '12.05' }] }]) {
     const invalid = fixture(envelope);
     await assert.rejects(() => readPersonalCsv(invalid.pool, scope), { code: 'export_snapshot_unavailable', status: 422 });
-    assert.deepEqual(invalid.events, [begin, 'snapshot', 'ROLLBACK', 'release']);
+    assert.deepEqual(invalid.events, [begin, 'currency-schema', 'snapshot', 'ROLLBACK', 'release']);
   }
+});
+
+test('legacy complete export is byte-identical for an empty staged currency table and fails closed otherwise', async () => {
+  const absent = fixture(empty), staged = fixture(empty, 'empty');
+  assert.equal(await readPersonalCsv(absent.pool, scope), await readPersonalCsv(staged.pool, scope));
+  assert.deepEqual(staged.events, [begin, 'currency-schema', 'currency-records', 'snapshot', 'COMMIT', 'release']);
+  const present = fixture(empty, 'present');
+  await assert.rejects(readPersonalCsv(present.pool, scope), { code: 'currency_export_required', status: 422 });
+  assert.deepEqual(present.events, [begin, 'currency-schema', 'currency-records', 'ROLLBACK', 'release']);
+  const error = fixture(empty, 'error');
+  await assert.rejects(readPersonalCsv(error.pool, scope), /Read denied/);
+  assert.deepEqual(error.events, [begin, 'currency-schema', 'currency-records', 'ROLLBACK', 'release']);
 });

@@ -32,16 +32,7 @@ insert permits only into its disposable PostgreSQL database to exercise
 the future path.
 
 **Do not enable any workspace or insert a production permit yet.**
-The existing complete personal CSV/XLSX only knows the INR ledger. It must
-not be described as complete when foreign financial records exist.
-Before deployment or permit provision, coordinate a versioned complete
-currency-aware export (including account and later posting/FX fields),
-legacy export handling for opted-in workspaces, backup/restore/import
-compatibility, ownership/runtime grants and a migration-readiness/managed
-provisioner catalogue update. The existing INR contract remains unchanged
-while no foreign accounts are permitted. Synthetic tests verify old
-exports before permit activation but do not assert they cover the
-separate foreign records.
+The prospective `personal-currency-v2` JSON service now covers the same\ncomplete bounded ledger entities as personal CSV/XLSX, plus the separate\nforeign opening-account records. It uses exact minor-unit strings, explicit\ncodes and precision, and independent ledger/account namespaces; no mixed\ncurrency total or foreign current balance is implied. JSON is data-only, not\na spreadsheet or HTML document; user text is retained literally. It is not\na complete application backup, importer, or posting/FX export.\n\nLegacy complete CSV/XLSX readers fail closed with `currency_export_required`\nif any foreign account exists in that workspace (including archived records).\nThey retain their previous exact bytes when none exists, including before 013\nexists. Detection and reads use the same read-only repeatable-read transaction;\npermission or query errors never mean no records. Migration 013 must be applied\noffline before enabling any permit, and concurrent account writes after an\nexport snapshot belong to the next export. Existing filtered history exports\nremain explicitly partial INR history. The new JSON has no route or UI and is\nnot a reason to activate a workspace. Before deployment, coordinate the actual\nauthenticated download, backup/restore/import, ownership/runtime grants,\nfuture posting fields, migration readiness and managed provisioner catalogue.\nNo permit is provisioned by this code.
 
 The account stores signed opening minor units, not a computed current
 balance. No actual ledger postings, balance aggregation, currency rate

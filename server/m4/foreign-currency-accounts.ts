@@ -38,8 +38,8 @@ function output(row: AccountRow) {
 
 /**
  * Prospective release-path storage. No current app or startup imports this service.
- * This option is deliberately default-off; no current exporter implements
- * personal-currency-v2 and no production permit provisioner exists.
+ * This option is deliberately default-off; the prospective personal-currency-v2
+ * export has no application route and no production permit provisioner exists.
  * Callers must supply authenticated server-derived owner scope.
  */
 export function foreignCurrencyAccounts(pool: Pool, release: Readonly<{ enabled?: boolean; exportContract?: string }> = {}) {

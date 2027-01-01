@@ -1,4 +1,5 @@
 import type { Pool } from 'pg';
+import { requireLegacyCurrencyExport } from '../m4/currency-export-guard.ts';
 import { rupeeInput } from '../../shared/money.ts';
 import { inTransaction } from '../db.ts';
 import { HttpError } from '../error.ts';
@@ -45,6 +46,7 @@ export function formatPersonalCsv(snapshot: Snapshot) {
 
 export async function readPersonalCsv(pool: Pool, scope: Readonly<Scope>) {
   return inTransaction(pool, async client => {
+    await requireLegacyCurrencyExport(client, scope.workspaceId);
     const snapshot = await loadBoundedImportSnapshot(client, scope, bounds);
     if (!snapshot.complete || snapshot.workspaceId !== scope.workspaceId) {
       throw new HttpError(422, 'export_snapshot_unavailable',

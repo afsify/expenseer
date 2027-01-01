@@ -1,4 +1,5 @@
 import type { Pool } from 'pg';
+import { requireLegacyCurrencyExport } from '../m4/currency-export-guard.ts';
 import { rupeeInput } from '../../shared/money.ts';
 import { inTransaction } from '../db.ts';
 import { HttpError } from '../error.ts';
@@ -135,6 +136,7 @@ export async function readPersonalXlsx(pool: Pool, scope: Readonly<Scope>) {
     const owner = await client.query("SELECT 1 FROM memberships WHERE workspace_id = $1 AND user_id = $2 AND role = 'owner'",
       [scope.workspaceId, scope.userId]);
     if (owner.rowCount !== 1) throw new HttpError(404, 'not_found', 'This API route is unavailable.');
+    await requireLegacyCurrencyExport(client, scope.workspaceId);
     const snapshot = await loadBoundedImportSnapshot(client, scope, bounds);
     if (!snapshot.complete || snapshot.workspaceId !== scope.workspaceId) unavailable();
     return formatPersonalXlsx(snapshot);

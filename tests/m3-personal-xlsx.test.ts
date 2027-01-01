@@ -67,6 +67,9 @@ function fixture(envelope: unknown, own = true) {
         assert.ok(sql.includes("role = 'owner'"));
         events.push('owner'); return { rowCount: own ? 1 : 0 };
       }
+      if (sql.includes("pg_catalog.to_regclass('public.foreign_currency_accounts')")) {
+        events.push('currency-schema'); return { rows: [{ present: false }] };
+      }
       assert.equal((sql.match(/WHERE workspace_id = \$1::uuid/g) ?? []).length, 3);
       assert.deepEqual(params, [scope.workspaceId, 1001, 1001, 5001]);
       events.push('snapshot'); return { rows: [envelope] };
@@ -78,14 +81,14 @@ const begin = 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY';
 test('owner-scoped read-only snapshot; empty workbook, foreign and incomplete results fail closed', async () => {
   const good = fixture(empty);
   assert.deepEqual(Object.values(inspect(await readPersonalXlsx(good.pool, scope))).map(rows => rows.length), [1, 1, 1]);
-  assert.deepEqual(good.events, [begin, 'owner', 'snapshot', 'COMMIT', 'release']);
+  assert.deepEqual(good.events, [begin, 'owner', 'currency-schema', 'snapshot', 'COMMIT', 'release']);
   const foreign = fixture(empty, false);
   await assert.rejects(() => readPersonalXlsx(foreign.pool, scope), { status: 404, code: 'not_found' });
   assert.deepEqual(foreign.events, [begin, 'owner', 'ROLLBACK', 'release']);
   for (const envelope of [{ ...empty, workspaceId: id(9) }, { ...empty, transactions: Array(5001).fill(transaction) }]) {
     const invalid = fixture(envelope);
     await assert.rejects(() => readPersonalXlsx(invalid.pool, scope), { status: 422, code: 'xlsx_snapshot_unavailable' });
-    assert.deepEqual(invalid.events, [begin, 'owner', 'snapshot', 'ROLLBACK', 'release']);
+    assert.deepEqual(invalid.events, [begin, 'owner', 'currency-schema', 'snapshot', 'ROLLBACK', 'release']);
   }
   assert.throws(() => formatPersonalXlsx({ ...snapshot, transactions: Array(5001).fill(transaction) }), { status: 422 });
 });
