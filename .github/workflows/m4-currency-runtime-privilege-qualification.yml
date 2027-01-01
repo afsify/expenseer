@@ -1,0 +1,164 @@
+# Restricted synthetic database runtime permission rehearsal only.
+name: Expenseer M4 restricted runtime currency permission rehearsal
+on:
+  push:
+    branches:
+      - m4-currency-runtime-privilege-qualification
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    if: github.ref_type == 'branch' && github.ref_name == 'm4-currency-runtime-privilege-qualification'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.23.5'
+      - name: Verify exact isolated source and check types and lint
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(node --version)" = v22.23.5
+          test "$(id -u)" -ne 0
+          test ! -e .env && test ! -L .env
+          printf '%s  %s\n' '5e5dbe1931871ad4c2aeb563cfc25bd4ad3a50600fc17a94371b22acf877fc9f' docs/M4_FOREIGN_CURRENCY_RELEASE.md | sha256sum --check --status
+          printf '%s  %s\n' '7a3b3f8ecd479a5cf2b0f453897d279db72191ef9bea26919770e6afa3db8749' tests/m4-currency-runtime-privileges-postgres.test.ts | sha256sum --check --status
+          test "$(git hash-object server/app.ts)" = 20c96da32e99d4853be0fcc6824b3ce26c59e0bb
+          test "$(git hash-object server/auth.ts)" = c6c030990a1c68bf38dbf32ef15de707d4902821
+          test "$(git hash-object server/config.ts)" = 687f24c4558545e649bc28fea1ff4818ce1e352d
+          test "$(git hash-object server/db.ts)" = 17a8c649d48d4a8de3f0de0e02e8e6e305618e3d
+          test "$(git hash-object server/m2/personal-export.ts)" = af288a38180d9febc8de86ca105370c4259649bd
+          test "$(git hash-object server/m3/personal-xlsx.ts)" = b01b7fda74e501607423669eb00efaddc9497cb4
+          test "$(git hash-object server/m4/currency-export-guard.ts)" = 3d5c22b07c229c0d77687d5c60ba567f8d8748af
+          test "$(git hash-object server/m4/foreign-currency-accounts.ts)" = b39bb1dfbca70c8badee6001e98832ccc5a9f2aa
+          test "$(git hash-object server/m4/foreign-currency-transfers.ts)" = 410d51883611854590318bff743efdb13789f80b
+          test "$(git hash-object server/m4/legacy-mutation-admission.ts)" = c9d242086c32d1fde74ed9868410d867274aea20
+          test "$(git hash-object server/m4/personal-currency-export.ts)" = c1a6ae92be9a64d1e6d585f84cf30b5a8d48bf37
+          test "$(git hash-object server/m4/release/013_foreign_currency_accounts.down.sql)" = 0dc1183deb350e2d8a12b8c50827365acc4dab8d
+          test "$(git hash-object server/m4/release/013_foreign_currency_accounts.up.sql)" = 66d4fcb23b817b8b0514c5e14842e7810f1ac837
+          test "$(git hash-object server/m4/release/014_foreign_currency_transfers.down.sql)" = 5247b77c7d7f9351e52060de12f65b956e8e48b4
+          test "$(git hash-object server/m4/release/014_foreign_currency_transfers.up.sql)" = 0372e4d7b925017e982d9fadd179140c21a5b2f7
+          test "$(git hash-object server/migrate.ts)" = e21ac4e8641a7c94fad48df3d758a357d1f10095
+          test "$(git hash-object server/model.ts)" = 21e84e1dace44baac722489c08a0eb6dd3c7ce0b
+          test "$(git hash-object server/provision-managed-preview.ts)" = dbdfa3ba1b147a1ea781560d74ee91382bdf5b09
+          test "$(git hash-object server/start.ts)" = ea90a00ec6a1d7e5fb8712e247e1a5aebcee1ab8
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run typecheck
+          npm run lint
+          npm test
+          node --experimental-test-isolation=none --test tests/m4-manual-fx.test.ts tests/money.test.ts tests/m2-personal-export.test.ts tests/m3-personal-xlsx.test.ts tests/m2-integration.test.ts
+      - name: Build verified PostgreSQL 17.12 in runner scratch space
+        id: pg_build
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential bison flex libreadline-dev zlib1g-dev libicu-dev libssl-dev pkg-config
+          pgroot=$(mktemp -d "$RUNNER_TEMP/expenseer-pg17.XXXXXXXX")
+          keep=0
+          cleanup_build() {
+            rc=$?
+            trap - EXIT
+            [[ "$pgroot" == "$RUNNER_TEMP"/expenseer-pg17.* && -d "$pgroot" && ! -L "$pgroot" ]] || exit 1
+            if (( keep )); then
+              rm -rf -- "$pgroot/postgresql-17.12" "$pgroot/postgresql-17.12.tar.bz2"
+            else
+              rm -rf -- "$pgroot"
+            fi
+            exit "$rc"
+          }
+          trap cleanup_build EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          archive="$pgroot/postgresql-17.12.tar.bz2"
+          curl --fail --silent --show-error --proto '=https' --output "$archive" https://ftp.postgresql.org/pub/source/v17.12/postgresql-17.12.tar.bz2
+          test "$(stat -c %s "$archive")" = 22292547
+          printf '%s  %s\n' '9cf136a703d8ee2f83465c43be4e9e8e7930c82b0bfba13be7e2537be769ac55' "$archive" | sha256sum --check --strict
+          tar -xjf "$archive" -C "$pgroot"
+          (
+            cd "$pgroot/postgresql-17.12"
+            ./configure --prefix="$pgroot/install" --with-ssl=openssl
+            make -j2
+            make -j2 install
+          )
+          bin="$pgroot/install/bin"
+          for tool in initdb pg_ctl pg_controldata postgres psql; do test -x "$bin/$tool"; done
+          test "$("$bin/postgres" --version)" = 'postgres (PostgreSQL) 17.12'
+          printf 'EXPENSEER_PG_BUILD_ROOT=%s\nEXPENSEER_PG_BIN=%s\n' "$pgroot" "$bin" >> "$GITHUB_ENV"
+          keep=1
+      - name: Qualify read-only currency transition and write privilege blocker on disposable PostgreSQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          bin="$EXPENSEER_PG_BIN"
+          test "$bin" = "$EXPENSEER_PG_BUILD_ROOT/install/bin"
+          test "$("$bin/postgres" --version)" = 'postgres (PostgreSQL) 17.12'
+          work=$(mktemp -d "$RUNNER_TEMP/expenseer-m4.XXXXXXXX")
+          db_started=0
+          cleanup() {
+            rc=$?
+            trap - EXIT
+            if (( db_started )) || [[ -f "$work/pg-data/postmaster.pid" ]]; then
+              if ! "$bin/pg_ctl" -D "$work/pg-data" -w -t 15 -m fast stop >/dev/null 2>&1; then
+                echo 'Owned PostgreSQL did not confirm shutdown'; exit 1
+              fi
+            fi
+            [[ "$work" == "$RUNNER_TEMP"/expenseer-m4.* && -d "$work" && ! -L "$work" ]] || exit 1
+            rm -rf -- "$work"
+            exit "$rc"
+          }
+          trap cleanup EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          test -z "$(ss -H -ltn "sport = :55432")"
+          test -z "$(ss -H -ltn "sport = :4173")"
+          secret() { node -e "process.stdout.write(require('node:crypto').randomBytes(24).toString('hex').toUpperCase())"; }
+          bootstrap=$(secret); dev=$(secret); test_db=$(secret); runtime_db=$(secret)
+          printf '%s\n' "$bootstrap" > "$work/bootstrap"
+          "$bin/initdb" -D "$work/pg-data" --username=expenseer_ci_bootstrap --pwfile="$work/bootstrap" --auth=scram-sha-256 --encoding=UTF8 --locale=C >/dev/null
+          rm -- "$work/bootstrap"
+          identity=$(LC_ALL=C "$bin/pg_controldata" "$work/pg-data" | awk -F ': *' '/^Database system identifier:/ {print $2}')
+          [[ "$identity" =~ ^[1-9][0-9]+$ ]]
+          "$bin/pg_ctl" -D "$work/pg-data" -l "$work/postgres.log" -w -t 15 -o "-h 127.0.0.1 -p 55432 -c unix_socket_directories=''" start >/dev/null
+          db_started=1
+          observed=$(PGPASSWORD="$bootstrap" "$bin/psql" -XqAt -h 127.0.0.1 -p 55432 -U expenseer_ci_bootstrap -d postgres -c "SELECT system_identifier || '|' || current_setting('data_directory') || '|' || host(inet_server_addr()) FROM pg_control_system()")
+          test "$observed" = "$identity|$work/pg-data|127.0.0.1"
+          PGPASSWORD="$bootstrap" "$bin/psql" -Xq -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 55432 -U expenseer_ci_bootstrap -d postgres >"$work/provision.log" 2>&1 <<SQL
+          CREATE ROLE expenseer_dev LOGIN PASSWORD '$dev';
+          CREATE ROLE expenseer_test LOGIN PASSWORD '$test_db';
+          CREATE ROLE expenseer_fx_runtime_test LOGIN PASSWORD '$runtime_db';
+          REVOKE CONNECT ON DATABASE postgres, template0, template1 FROM PUBLIC;
+          CREATE DATABASE expenseer_dev OWNER expenseer_dev ALLOW_CONNECTIONS false;
+          CREATE DATABASE expenseer_test OWNER expenseer_test ALLOW_CONNECTIONS false;
+          REVOKE CONNECT, TEMPORARY ON DATABASE expenseer_dev, expenseer_test FROM PUBLIC;
+          ALTER DATABASE expenseer_dev ALLOW_CONNECTIONS true;
+          GRANT CONNECT ON DATABASE expenseer_test TO expenseer_fx_runtime_test;
+          ALTER DATABASE expenseer_test ALLOW_CONNECTIONS true;
+          SQL
+          unset bootstrap
+          state=$(PGPASSWORD="$test_db" "$bin/psql" -XqAt -h 127.0.0.1 -p 55432 -U expenseer_test -d expenseer_test -c "SELECT current_database() || '|' || current_user || '|' || has_database_privilege(current_user, 'expenseer_dev', 'CONNECT')")
+          test "$state" = 'expenseer_test|expenseer_test|false'
+          unset DATABASE_URL TEST_DATABASE_URL
+          if ! TEST_DATABASE_URL="postgres://expenseer_test:$test_db@127.0.0.1:55432/expenseer_test" EXPENSEER_CI_M4_RUNTIME_PRIVILEGES=1 EXPENSEER_CI_RUNTIME_PASSWORD="$runtime_db" node --experimental-test-isolation=none --test tests/m4-currency-runtime-privileges-postgres.test.ts >"$work/m4.log" 2>&1; then
+            grep -E '^# (tests|pass|fail|cancelled|skipped) [0-9]+$|^not ok [0-9]+ - restricted runtime currency read transition and write privilege blocker' "$work/m4.log" || true
+            grep -oE 'tests/m4-currency-runtime-privileges-postgres\.test\.ts:[0-9]+:[0-9]+' "$work/m4.log" | head -n 5 || true
+            exit 1
+          fi
+          for count in 'tests 1' 'pass 1' 'fail 0' 'cancelled 0' 'skipped 0'; do grep -Fxq "# $count" "$work/m4.log"; done
+          printf '%s\n' 'PASS restricted runtime read bridge, atomic no-read rollback, scoped exact v2/v3 quote/export and legacy admission; row-lock write blocker and no FX mutation grants; ordinary and hosted off'
+      - name: Remove runner PostgreSQL build and installation
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          root=${EXPENSEER_PG_BUILD_ROOT:-}
+          if [[ -n "$root" ]]; then
+            [[ "$root" == "$RUNNER_TEMP"/expenseer-pg17.* && -d "$root" && ! -L "$root" ]]
+            rm -rf -- "$root"
+          fi

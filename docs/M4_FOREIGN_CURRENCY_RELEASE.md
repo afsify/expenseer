@@ -284,3 +284,32 @@ replay; ordinary and hosted restart denial of an over-bound change; v2-only
 foreign owner bound; INR-only owner unchanged; and recovery after removal
 of a synthetic capacity fixture. This is not production readiness or a
 global storage quota for all application data.
+
+## Restricted database runtime transition rehearsal
+
+The existing managed preview provisioner only accepts reviewed 001-012 objects
+and the original runtime table/column allowlist. It intentionally does not
+accept prospective 013/014 or provision foreign currency permits. The
+cross-writer admission guard now reads foreign tables if they exist, so
+installing 013/014 beneath the old runtime without coordinated read privileges
+can cause even ordinary INR legacy mutations to fail closed and roll back.
+
+The independent disposable role rehearsal mirrors the old preview grant shape
+for a different restricted synthetic role, proves the absent-read-permission
+rollback, and tests a read-only bridge on exactly the four prospective relations read by the guard and exports (accounts, both permits and paired records). The
+bridge leaves the currency catalogue and derived legs view ungranted and is sufficient for scoped v2/v3 export, account listing, manual quote
+and legacy admission against a complete v3 snapshot, but grants no currency
+table/column writes, delegation, trigger execution, or schema creation.
+Ordinary/hosted startup still has no FX routes or markers.
+
+This is explicitly a permission blocker, not a production grant or enabled
+currency writer. PostgreSQL 17 row-locking SELECT (including FOR SHARE)
+requires UPDATE privilege on at least one column of each selected table:
+https://www.postgresql.org/docs/17/sql-select.html . Current write services
+take such row locks on subscriptions, currency catalogue, v2/v3 authorization
+permits and existing currency accounts. Merely granting INSERT/SELECT cannot
+satisfy this locking pattern; broad UPDATE on entitlement/permit tables is
+not an acceptable workaround. A separately reviewed transaction-lock and
+provisioner design is required before restricted runtime FX write activation.
+Production migration, backup/restore qualification, managed role grants,
+tenant database trust model and any new activation remain HOLD.
