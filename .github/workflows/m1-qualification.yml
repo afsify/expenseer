@@ -4,12 +4,12 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - m3-expense-category-split-api-qualification
+      - m3-expense-category-split-clone-export-qualification
 permissions:
   contents: read
 jobs:
   synthetic:
-    if: github.ref_type == 'branch' && github.ref_name == 'm3-expense-category-split-api-qualification'
+    if: github.ref_type == 'branch' && github.ref_name == 'm3-expense-category-split-clone-export-qualification'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -75,6 +75,7 @@ jobs:
           node --experimental-test-isolation=none --test tests/m2-reporting-exclusions.test.ts
           node --experimental-test-isolation=none --test tests/m3-expense-category-splits.test.ts tests/m3-expense-category-split-reporting.test.ts
           node --experimental-test-isolation=none --test tests/m3-expense-category-split-service.test.ts tests/m3-expense-category-split-routes.test.ts tests/m3-expense-category-split-lifecycle.test.ts
+          node --experimental-test-isolation=none --test tests/m3-expense-category-split-clone.test.ts tests/m3-expense-category-split-export.test.ts tests/m3-expense-category-split-export-routes.test.ts
           npm run typecheck
           npm run lint
           npm run build
@@ -283,6 +284,18 @@ jobs:
           fi
           for count in 'tests 1' 'pass 1' 'fail 0' 'cancelled 0' 'skipped 0'; do grep -Fxq "# $count" "$work/m3-expense-split-lifecycle.log"; done
           printf '%s\n' 'PASS M3 synthetic split lifecycle, clear/replay, edit and rollback'
+          if ! TEST_DATABASE_URL="postgres://expenseer_test:$test_db@127.0.0.1:55432/expenseer_test" EXPENSEER_CI_M2_DISPOSABLE=1 EXPENSEER_CI_SPLIT_STORAGE=1 node --experimental-test-isolation=none --test tests/m3-expense-category-split-clone-postgres.test.ts >"$work/m3-expense-split-clone.log" 2>&1; then
+            grep -E '^# (tests|pass|fail|cancelled|skipped) [0-9]+$' "$work/m3-expense-split-clone.log" || true
+            exit 1
+          fi
+          for count in 'tests 1' 'pass 1' 'fail 0' 'cancelled 0' 'skipped 0'; do grep -Fxq "# $count" "$work/m3-expense-split-clone.log"; done
+          printf '%s\n' 'PASS M3 synthetic split clone replay and rollback'
+          if ! TEST_DATABASE_URL="postgres://expenseer_test:$test_db@127.0.0.1:55432/expenseer_test" EXPENSEER_CI_M2_DISPOSABLE=1 EXPENSEER_CI_SPLIT_STORAGE=1 node --experimental-test-isolation=none --test tests/m3-expense-category-split-export-postgres.test.ts >"$work/m3-expense-split-export.log" 2>&1; then
+            grep -E '^# (tests|pass|fail|cancelled|skipped) [0-9]+$' "$work/m3-expense-split-export.log" || true
+            exit 1
+          fi
+          for count in 'tests 1' 'pass 1' 'fail 0' 'cancelled 0' 'skipped 0'; do grep -Fxq "# $count" "$work/m3-expense-split-export.log"; done
+          printf '%s\n' 'PASS M3 synthetic split export owner scope and totals'
 
           unset test_db
           dev_url="postgres://expenseer_dev:$dev@127.0.0.1:55432/expenseer_dev"

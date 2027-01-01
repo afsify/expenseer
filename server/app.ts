@@ -35,6 +35,8 @@ import { changeSavedFilter, createSavedFilter, readSavedFilterForApply, readSave
 import { categoryRuleChange, categoryRuleInput, changeCategoryRule, createCategoryRule, readCategoryRules } from './m3/category-rules.ts';
 import { bulkExpenseInput, reassignExpenseCategory } from './m3/bulk-expense-category.ts';
 
+import { formatSplitHistoryCsv, readSplitHistoryExport } from './m3/expense-category-split-export.ts';
+import { cloneFixtureTransaction, fixtureCloneInput } from './m3/expense-category-split-clone.ts';
 import { expenseCategorySplitService } from './m3/expense-category-split-service.ts';
 import { expenseSplitStorageInput } from './m3/expense-category-split-storage.ts';
 
@@ -295,7 +297,8 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
     res.json(await history(pool, scope(res).workspaceId, schema.historyFilters(req.query)));
   });
   privateApi.get('/transactions/:id', async (req, res: Res) => {
-    res.json(await transaction(pool, scope(res).workspaceId, id(req)));
+    const item = await transaction(pool, scope(res).workspaceId, id(req));
+    res.json(protectFixtureSplits ? { ...item, syntheticCloneSource: true } : item);
   });
   privateApi.post('/transactions', async (req, res: Res) => {
     const input = check(schema.postingInput, req.body);
@@ -329,6 +332,26 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
       }
       next();
     };
+
+    privateApi.get('/exports/split-history-v1.json', syntheticSplitOwner, async (req, res: Res) => {
+      const page = await readSplitHistoryExport(pool, scope(res), schema.historyFilters(req.query));
+      res.set('Content-Disposition', 'attachment; filename="expenseer-split-history-v1.json"').json(page);
+    });
+    privateApi.get('/exports/split-history-v1.csv', syntheticSplitOwner, async (req, res: Res) => {
+      const page = await readSplitHistoryExport(pool, scope(res), schema.historyFilters(req.query));
+      const csv = formatSplitHistoryCsv(page);
+      res.set({ 'Content-Disposition': 'attachment; filename="expenseer-split-history-v1.csv"',
+        'Content-Type': 'text/csv; charset=utf-8' });
+      if (page.nextCursor) res.set('X-Expenseer-Next-Cursor', page.nextCursor);
+      res.send(csv);
+    });
+
+    privateApi.post('/transactions/:id/fixture-clone', syntheticSplitOwner, async (req, res: Res) => {
+      const sourceId = id(req);
+      const input = check(fixtureCloneInput, req.body);
+      res.status(201).json(await command(req, res, 'transaction.fixture-clone', { sourceId, ...input },
+        client => cloneFixtureTransaction(client, scope(res), sourceId, input)));
+    });
 
     privateApi.get('/transactions/:id/expense-category-split', syntheticSplitOwner, async (req, res: Res) => {
       res.json(await splits.read(scope(res), id(req)));

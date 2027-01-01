@@ -23,10 +23,13 @@ function confirmed(attempt: Attempt, result: unknown): boolean {
   const row = result as Record<string, unknown>;
   const { id, amountPaise, version, voidedAt } = row;
   const { body } = attempt;
-  const [, , target] = attempt.path.split('/');
+  const [, , target, action] = attempt.path.split('/');
+  const fixtureClone = attempt.method === 'POST' && action === 'fixture-clone' && 'transaction' in body;
+  const revisionMatches = fixtureClone ? version === 1 || version === 2 : version === ('version' in body ? body.version + 1 : 1);
+  const identityMatches = fixtureClone ? id !== target : !target || id === target;
   if (typeof id !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)
       || typeof amountPaise !== 'string' || !/^[1-9]\d*$/.test(amountPaise)
-      || version !== ('version' in body ? body.version + 1 : 1) || (target && id !== target)) return false;
+      || !revisionMatches || !identityMatches) return false;
   if ('confirm' in body) return typeof voidedAt === 'string' && Number.isFinite(Date.parse(voidedAt));
   const input = 'transaction' in body ? body.transaction : body;
   return voidedAt === null && row.kind === input.kind && row.accountId === input.accountId

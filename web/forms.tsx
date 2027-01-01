@@ -99,6 +99,11 @@ export function PostingForm({ item, draft, clone, submit, busy, onCreateAccount,
     const destination = eligible.find(candidate => candidate.id === input.destinationId)?.name;
     const description = `${item ? 'Edit' : 'Add'} ${kindLabels[kind].toLowerCase()} of ₹${input.amount} · ${account ?? 'Account'}${destination ? ' → ' + destination : ''} · ${value(data, 'occurredAt').replace('T', ' ')} IST`;
     setError('');
+    if (!item && clone?.fixtureSource) {
+      setError(await submit({ path: '/transactions/' + clone.fixtureSource.id + '/fixture-clone', method: 'POST',
+        body: { version: clone.fixtureSource.version, transaction: input }, description }));
+      return;
+    }
     setError(await submit({ path: item ? '/transactions/' + item.id : '/transactions', method: item ? 'PATCH' : 'POST',
       body: item ? { version: item.version, transaction: input } : input, description }));
   }
@@ -107,6 +112,7 @@ export function PostingForm({ item, draft, clone, submit, busy, onCreateAccount,
   const options = eligible.map(account => <option key={account.id} value={account.id}>{account.name}{account.archivedAt ? ' (archived)' : ''}</option>);
   return <form className="field-stack" onSubmit={save}>
     {clone && <p className="local-notice">Review this new draft before saving. The original transaction and its labels stay unchanged.</p>}
+    {clone?.fixtureSource && <p>Saving also copies any category split. For a split expense, keep the original account, category, and amount.</p>}
     <fieldset className="type-picker"><legend>Type</legend>
       {transactionKinds.map(option => <label key={option}><input type="radio" name="kind" checked={kind === option} onChange={() => setKind(option)} />{kindLabels[option]}</label>)}
     </fieldset>
@@ -142,7 +148,7 @@ export function PostingDetail({ id, submit, busy, close, revision, labels, onClo
   onClone?: (draft: CloneDraft) => void;
   reportingCsrf?: string; onReportingChanged?: () => void;
 }) {
-  const result = useRequest<Transaction>('/transactions/' + id, revision);
+  const result = useRequest<Transaction & { syntheticCloneSource?: true }>('/transactions/' + id, revision);
   const [error, setError] = useState('');
   const [view, setView] = useState<'detail' | 'edit' | 'void'>('detail');
   if (!result.data) return <Status error={result.error} retry={result.retry} />;
