@@ -3,7 +3,7 @@ import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises';
 import { join, isAbsolute } from 'node:path';
-import { promisify } from 'node:util';
+import { promisify, isDeepStrictEqual } from 'node:util';
 import type { Server } from 'node:http';
 import test from 'node:test';
 import { createApp } from '../server/app.ts';
@@ -167,7 +167,35 @@ test('isolated PostgreSQL backup and restore preserves complete currency v3 reco
     await pg('pg_restore',[...connection,'--dbname='+restoreDb,'--no-owner','--single-transaction','--exit-on-error',archive]);
     assert.equal(createHash('sha256').update(await readFile(archive)).digest('hex'),checksum);
     const restoredPairs=foreignCurrencyTransferRecords(restored,release3),restoredAccounts=foreignCurrencyAccounts(restored,release3);
-    assert.deepEqual(await metadata(restored),sourceMetadata);
+    const restoredMetadata=await metadata(restored);
+    const fields={
+      constraints:['relname','conname','definition','convalidated'],
+      triggers:['relname','tgname','tgenabled','definition'],
+      acl:['relname','owner','grantee','grantor','privilege_type','is_grantable'],
+      functions:['proname','definition','owner','grantee','grantor','privilege_type','is_grantable'],
+      migration:['name','checksum'],
+      permits:['workspace_id','owner_user_id','export_contract'],
+      transferPermits:['workspace_id','owner_user_id','account_export_contract','export_contract'],
+      keys:['workspace_id','user_id','operation','key','request_hash','response'],
+      legs:['workspace_id','owner_user_id','transfer_id','account_id','currency_code','minor_digits','signed_minor'],
+    } as const;
+    for(const group of Object.keys(fields) as (keyof typeof fields)[]){
+      const expected=sourceMetadata[group],actual=restoredMetadata[group];
+      if(isDeepStrictEqual(expected,actual))continue;
+      const unordered=isDeepStrictEqual(expected.map(row=>JSON.stringify(row)).sort(),actual.map(row=>JSON.stringify(row)).sort());
+      console.log('BACKUP_METADATA group='+group+' expected='+expected.length+' actual='+actual.length+' unorderedEqual='+unordered);
+      const index=expected.findIndex((row,i)=>!isDeepStrictEqual(row,actual[i]));
+      if(index>=0&&actual[index]){
+        for(const field of fields[group]){
+          const before=(expected[index] as Record<string,unknown>)[field],after=(actual[index] as Record<string,unknown>)[field];
+          if(!isDeepStrictEqual(before,after)){
+            const whitespaceEqual=typeof before==='string'&&typeof after==='string'&&before.replace(/\s+/g,' ').trim()===after.replace(/\s+/g,' ').trim();
+            console.log('BACKUP_FIELD group='+group+' index='+index+' field='+field+' whitespaceEqual='+whitespaceEqual);
+          }
+        }
+      }
+    }
+    assert.deepEqual(restoredMetadata,sourceMetadata);
     assert.equal(await restoredPairs.exportJson(first.scope),before);assert.equal(await restoredPairs.exportJson(second.scope),otherBefore);
     assert.equal(await readPersonalCurrencyJson(restored,v2.scope,release2),v2Before);
     assert.equal(await readPersonalCsv(restored,ordinary.scope),ordinaryCsv);assert.deepEqual(await readPersonalXlsx(restored,ordinary.scope),ordinaryXlsx);

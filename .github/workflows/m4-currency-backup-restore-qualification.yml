@@ -26,7 +26,7 @@ jobs:
           test "$(id -u)" -ne 0
           test ! -e .env && test ! -L .env
           printf '%s  %s\n' 'b8181f4220ce9b06ac4f1dee5f0fc4ed9e84df6d807db163b7f2a8edfbb2c3d6' docs/M4_FOREIGN_CURRENCY_RELEASE.md | sha256sum --check --status
-          printf '%s  %s\n' '1b148695f61d87603e767ca8b6f4f5124ea2abfd95d57663cb89e607cb9f65e1' tests/m4-currency-backup-restore-postgres.test.ts | sha256sum --check --status
+          printf '%s  %s\n' 'c8d51d05ab1463fd75a38e13e59c0f8547f63eb86c8b2b0c6975a72bfb5a24cd' tests/m4-currency-backup-restore-postgres.test.ts | sha256sum --check --status
           test "$(git hash-object server/app.ts)" = 20c96da32e99d4853be0fcc6824b3ce26c59e0bb
           test "$(git hash-object server/auth.ts)" = c6c030990a1c68bf38dbf32ef15de707d4902821
           test "$(git hash-object server/config.ts)" = 687f24c4558545e649bc28fea1ff4818ce1e352d
@@ -146,6 +146,7 @@ jobs:
           unset DATABASE_URL TEST_DATABASE_URL
           if ! TEST_DATABASE_URL="postgres://expenseer_test:$test_db@127.0.0.1:55432/expenseer_test" EXPENSEER_CI_M4_BACKUP_RESTORE=1 EXPENSEER_CI_RESTORE_WORK="$work" node --experimental-test-isolation=none --test tests/m4-currency-backup-restore-postgres.test.ts >"$work/m4.log" 2>&1; then
             grep -E '^# (tests|pass|fail|cancelled|skipped) [0-9]+$|^not ok [0-9]+ - isolated PostgreSQL backup and restore preserves complete currency v3 records and guards' "$work/m4.log" || true
+            grep -E '^# BACKUP_METADATA group=(constraints|triggers|acl|functions|migration|permits|transferPermits|keys|legs) expected=[0-9]+ actual=[0-9]+ unorderedEqual=(true|false)$|^# BACKUP_FIELD group=(constraints|triggers|acl|functions|migration|permits|transferPermits|keys|legs) index=[0-9]+ field=(relname|conname|definition|convalidated|tgname|tgenabled|owner|grantee|grantor|privilege_type|is_grantable|proname|name|checksum|workspace_id|owner_user_id|export_contract|account_export_contract|user_id|operation|key|request_hash|response|transfer_id|account_id|currency_code|minor_digits|signed_minor) whitespaceEqual=(true|false)$' "$work/m4.log" || true
             grep -oE 'tests/m4-currency-backup-restore-postgres\.test\.ts:[0-9]+:[0-9]+' "$work/m4.log" | head -n 5 || true
             exit 1
           fi
