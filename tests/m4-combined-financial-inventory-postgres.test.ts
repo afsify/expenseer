@@ -8,7 +8,8 @@ import { database,inTransaction } from '../server/db.ts';
 import { migrate } from '../server/migrate.ts';
 import { createAccount,categories } from '../server/model.ts';
 import type { Scope } from '../server/model.ts';
-import { createTransaction } from '../server/ledger.ts';
+import { setReportingExclusion,readReportingExclusion } from '../server/m2/reporting-exclusions.ts';
+import { createTransaction,updateTransaction,voidTransaction } from '../server/ledger.ts';
 import { readPersonalCsv } from '../server/m2/personal-export.ts';
 import { readPersonalXlsx } from '../server/m3/personal-xlsx.ts';
 import { readPersonalCurrencyJson } from '../server/m4/personal-currency-export.ts';
@@ -20,7 +21,7 @@ import type { PoolClient } from 'pg';
 
 test('combined financial inventory uses one independent disposable read-only workspace snapshot',async()=>{
   assert.equal(process.env.CI,'true');assert.equal(process.env.GITHUB_ACTIONS,'true');assert.equal(process.env.GITHUB_REF_TYPE,'branch');
-  assert.equal(process.env.GITHUB_REF,'refs/heads/m4-combined-financial-v4-filters-rules-qualification');
+  assert.equal(process.env.GITHUB_REF,'refs/heads/m4-combined-financial-v4-reporting-exclusions-qualification');
   assert.equal(process.env.EXPENSEER_CI_M4_COMBINED_INVENTORY,'1');
   const url=localDatabaseUrl(process.env.TEST_DATABASE_URL,'expenseer_test'),target=new URL(url);
   assert.equal(target.hostname,'127.0.0.1');assert.equal(target.port,'55432');assert.equal(target.username,'expenseer_test');assert.match(target.password,/^[A-F0-9]{48}$/);
@@ -234,18 +235,58 @@ test('combined financial inventory uses one independent disposable read-only wor
     await assert.rejects(readCombinedCandidate(pool,ledgerOwner),{code:'combined_candidate_unavailable'});
     await pool.query('DELETE FROM public.saved_history_filters WHERE workspace_id=$1 AND user_id=$2',[ledgerOwner.workspaceId,otherOwner.userId]);
     await pool.query('UPDATE public.memberships SET workspace_id=$1 WHERE user_id=$2',[otherOwner.workspaceId,otherOwner.userId]);
-    // A remaining omitted table must still be refused in a fresh snapshot.
+    // Actual exclusion writer creates immutable evidence and preserves balances.
+    await assert.rejects(pool.query('INSERT INTO public.reporting_exclusion_events(workspace_id,transaction_id,transaction_version,actor_id,excluded) VALUES($1,$2,2,$3,true)',[ledgerOwner.workspaceId,spent.id,otherOwner.userId]),{code:'23503'});
     await inTransaction(pool,async client=>{
       const initial=await probeCombinedInventoryInSnapshot(client,ledgerOwner);assert.equal(initial.reportingExclusionEvents,0);
       await inTransaction(pool,async writer=>{
-        await writer.query('UPDATE public.transactions SET version=2 WHERE workspace_id=$1 AND id=$2',[ledgerOwner.workspaceId,spent.id]);
-        await writer.query('INSERT INTO public.reporting_exclusion_events(workspace_id,transaction_id,transaction_version,actor_id,excluded) VALUES($1,$2,2,$3,true)',[ledgerOwner.workspaceId,spent.id,ledgerOwner.userId]);
+        assert.deepEqual(await setReportingExclusion(writer,ledgerOwner,spent.id,{excluded:true,version:spent.version}),{excluded:true,version:spent.version+1,changed:true});
+        const edited=await updateTransaction(writer,ledgerOwner.workspaceId,spent.id,spent.version+1,{kind:'expense',accountId:card.id,categoryId:category.id,amount:'2.00',occurredAt:'2026-08-02T00:00:00.000Z',notes:'Fictional expense'});
+        assert.deepEqual(await setReportingExclusion(writer,ledgerOwner,spent.id,{excluded:false,version:edited.version}),{excluded:false,version:spent.version+3,changed:true});
       });
-      const pinned=JSON.parse(await readCombinedCandidateInSnapshot(client,ledgerOwner));assert.deepEqual(pinned.inventory,initial);assert.deepEqual(pinned.preferences,preferences.preferences);
+      const pinned=JSON.parse(await readCombinedCandidateInSnapshot(client,ledgerOwner));assert.deepEqual(pinned.inventory,initial);assert.deepEqual(pinned.reportingExclusions,preferences.reportingExclusions);
+    },true);
+    const exclusions=JSON.parse(await readCombinedCandidate(pool,ledgerOwner));assert.equal(exclusions.inventory.reportingExclusionEvents,2);
+    const actualEvents=(await pool.query(`SELECT transaction_id AS "transactionId",transaction_version AS "transactionVersion",actor_id AS "actorId",excluded,
+       to_char(changed_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "changedAt" FROM public.reporting_exclusion_events WHERE workspace_id=$1 ORDER BY transaction_id,transaction_version`,[ledgerOwner.workspaceId])).rows;
+    assert.deepEqual(exclusions.reportingExclusions.events,actualEvents);
+    assert.deepEqual(actualEvents.map(e=>[e.transactionId,e.transactionVersion,e.actorId,e.excluded]),[[spent.id,spent.version+1,ledgerOwner.userId,true],[spent.id,spent.version+3,ledgerOwner.userId,false]]);
+    assert.deepEqual(exclusions.reportingExclusions.current.find((e:{transactionId:string})=>e.transactionId===spent.id),{transactionId:spent.id,...await readReportingExclusion(pool,ledgerOwner,spent.id)});
+    assert.deepEqual(exclusions.inrLedger.accounts,preferences.inrLedger.accounts);assert.deepEqual(exclusions.preferences,preferences.preferences);
+    assert.deepEqual(exclusions.inrLedger.transactions,preferences.inrLedger.transactions.map((t:{id:string;version:number})=>t.id===spent.id?{...t,version:spent.version+3}:t));
+    await pool.query('INSERT INTO public.reporting_exclusion_events(workspace_id,transaction_id,transaction_version,actor_id,excluded) VALUES($1,$2,99,$3,true)',[ledgerOwner.workspaceId,spent.id,ledgerOwner.userId]);
+    await assert.rejects(readCombinedCandidate(pool,ledgerOwner),{code:'combined_candidate_unavailable'});
+    await pool.query('DELETE FROM public.reporting_exclusion_events WHERE workspace_id=$1 AND transaction_id=$2 AND transaction_version=99',[ledgerOwner.workspaceId,spent.id]);
+    // Valid history on a subsequently voided expense stays readable.
+    const historyOwner=await owner(),historyAccount=await makeAccount(historyOwner,'Fictional history cash','cash','100.00');
+    const historyCategory=(await categories(pool,historyOwner.workspaceId)).find(c=>c.kind==='expense')!;
+    const historyTx=await inTransaction(pool,c=>createTransaction(c,historyOwner.workspaceId,{kind:'expense',accountId:historyAccount.id,categoryId:historyCategory.id,amount:'1.00',occurredAt:'2026-08-02T00:00:00.000Z',notes:'Fictional history'}));
+    await inTransaction(pool,async c=>{
+      await setReportingExclusion(c,historyOwner,historyTx.id,{excluded:true,version:historyTx.version});
+      await voidTransaction(c,historyOwner.workspaceId,historyTx.id,historyTx.version+1);
+    });
+    const historical=JSON.parse(await readCombinedCandidate(pool,historyOwner));
+    assert.equal(historical.reportingExclusions.events.length,1);assert.deepEqual(historical.reportingExclusions.current[0],{transactionId:historyTx.id,version:historyTx.version+2,excluded:true,eligible:false});
+    // A same-workspace other actor is not exported or silently ignored.
+    const actorOwner=await owner(),actorAccount=await makeAccount(actorOwner,'Fictional actor cash','cash','10.00');
+    const actorCategory=(await categories(pool,actorOwner.workspaceId)).find(c=>c.kind==='expense')!;
+    const actorTx=await inTransaction(pool,c=>createTransaction(c,actorOwner.workspaceId,{kind:'expense',accountId:actorAccount.id,categoryId:actorCategory.id,amount:'1.00',occurredAt:'2026-08-02T00:00:00.000Z',notes:'Fictional actor'}));
+    await pool.query('UPDATE public.memberships SET workspace_id=$1 WHERE user_id=$2',[actorOwner.workspaceId,otherOwner.userId]);
+    await inTransaction(pool,c=>setReportingExclusion(c,{workspaceId:actorOwner.workspaceId,userId:otherOwner.userId},actorTx.id,{excluded:true,version:actorTx.version}));
+    assert.equal((await inTransaction(pool,c=>probeCombinedInventoryInSnapshot(c,actorOwner),true)).reportingExclusionEvents,1);
+    await assert.rejects(readCombinedCandidate(pool,actorOwner),{code:'combined_candidate_unavailable'});
+    // Remaining split audit events still prevent a fresh candidate.
+    await inTransaction(pool,async client=>{
+      const initial=await probeCombinedInventoryInSnapshot(client,ledgerOwner);assert.equal(initial.expenseCategorySplitEvents,0);
+      await inTransaction(pool,async writer=>{
+        await writer.query('UPDATE public.transactions SET version=version+1 WHERE workspace_id=$1 AND id=$2',[ledgerOwner.workspaceId,spent.id]);
+        await writer.query('INSERT INTO public.expense_category_split_events(workspace_id,transaction_id,transaction_version,actor_id,allocations) VALUES($1,$2,$3,$4,\'[]\'::jsonb)',[ledgerOwner.workspaceId,spent.id,spent.version+4,ledgerOwner.userId]);
+      });
+      const pinned=JSON.parse(await readCombinedCandidateInSnapshot(client,ledgerOwner));assert.deepEqual(pinned.inventory,initial);assert.deepEqual(pinned.reportingExclusions,exclusions.reportingExclusions);
     },true);
     await assert.rejects(readCombinedCandidate(pool,ledgerOwner),{code:'combined_candidate_unavailable'});
     const unrelated=await inTransaction(pool,c=>probeCombinedInventoryInSnapshot(c,empty),true);
-    assert.equal(unrelated.labels,0);assert.equal(unrelated.transactionLabels,0);assert.equal(unrelated.monthlyBudgets,0);assert.equal(unrelated.savingsGoals,0);assert.equal(unrelated.plannedPayments,0);assert.equal(unrelated.recurringReminders,0);assert.equal(unrelated.transactionTemplates,0);assert.equal(unrelated.savedHistoryFilters,0);assert.equal(unrelated.categoryRules,0);assert.equal(unrelated.reportingExclusionEvents,0);
+    assert.equal(unrelated.labels,0);assert.equal(unrelated.transactionLabels,0);assert.equal(unrelated.monthlyBudgets,0);assert.equal(unrelated.savingsGoals,0);assert.equal(unrelated.plannedPayments,0);assert.equal(unrelated.recurringReminders,0);assert.equal(unrelated.transactionTemplates,0);assert.equal(unrelated.savedHistoryFilters,0);assert.equal(unrelated.categoryRules,0);assert.equal(unrelated.reportingExclusionEvents,0);assert.equal(unrelated.expenseCategorySplitEvents,0);
     assert.equal(await readPersonalCsv(pool,empty),beforeSchemas);
   }finally{await pool.end();}
 });

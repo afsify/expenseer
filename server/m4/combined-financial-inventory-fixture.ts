@@ -7,7 +7,7 @@ import { HttpError,missing } from '../error.ts';
 
 const scopeInput=z.strictObject({workspaceId:z.uuid().transform(v=>v.toLowerCase()),userId:z.uuid().transform(v=>v.toLowerCase())});
 type Scope=z.infer<typeof scopeInput>;
-const cap={accounts:1000,categories:1000,transactions:5000,labels:1000,transactionLabels:50000,monthlyBudgets:10000,savingsGoals:1000,plannedPayments:5000,recurringReminders:5000,transactionTemplates:5000,savedHistoryFilters:10,categoryRules:10,foreignOpeningAccounts:1000,foreignTransferRecords:1000,
+const cap={accounts:1000,categories:1000,transactions:5000,labels:1000,transactionLabels:50000,monthlyBudgets:10000,savingsGoals:1000,plannedPayments:5000,recurringReminders:5000,transactionTemplates:5000,savedHistoryFilters:10,categoryRules:10,reportingExclusionEvents:20000,foreignOpeningAccounts:1000,foreignTransferRecords:1000,
   debts:100,repayments:1000,holdings:100,valuations:1000,statements:120,credits:1000} as const;
 const tables={
   accounts:'public.accounts',categories:'public.categories',transactions:'public.transactions',
@@ -57,6 +57,8 @@ const selections={
   savedHistoryFilters:`SELECT workspace_id AS "workspaceId",user_id AS "userId",id,name,filters,version
     FROM public.saved_history_filters WHERE workspace_id=$1 AND user_id=$2 ORDER BY id LIMIT $3`,
   categoryRules:`SELECT ${ws},id,name,needle,kind,category_id AS "categoryId",version FROM public.category_rules WHERE workspace_id=$1 ORDER BY id LIMIT $3`,
+  reportingExclusionEvents:`SELECT ${ws},transaction_id AS "transactionId",transaction_version AS "transactionVersion",actor_id AS "actorId",excluded,${stamp('changed_at')} AS "changedAt"
+    FROM public.reporting_exclusion_events WHERE workspace_id=$1 AND actor_id=$2 ORDER BY transaction_id,transaction_version LIMIT $3`,
   foreignOpeningAccounts:`SELECT ${owned},id,name,kind,currency_code AS "currencyCode",minor_digits AS "minorDigits",opening_minor::text AS "openingMinor",
     version,${stamp('archived_at')} AS "archivedAt",${stamp('created_at')} AS "createdAt"
     FROM public.foreign_currency_accounts WHERE workspace_id=$1 AND owner_user_id=$2 ORDER BY id LIMIT $3`,
@@ -81,7 +83,7 @@ const selections={
 function unavailable():never{throw new HttpError(422,'combined_candidate_unavailable','A complete declared synthetic financial record candidate is unavailable.');}
 function requireProcess(){
   if(process.env.CI!=='true'||process.env.GITHUB_ACTIONS!=='true'||process.env.GITHUB_REF_TYPE!=='branch'
-    ||process.env.GITHUB_REF!=='refs/heads/m4-combined-financial-v4-filters-rules-qualification'||process.env.EXPENSEER_CI_M4_COMBINED_INVENTORY!=='1'
+    ||process.env.GITHUB_REF!=='refs/heads/m4-combined-financial-v4-reporting-exclusions-qualification'||process.env.EXPENSEER_CI_M4_COMBINED_INVENTORY!=='1'
     ||process.env.DATABASE_URL!==undefined||process.platform!=='linux'||process.getuid?.()===0)throw new Error('Disposable combined inventory qualification required.');
 }
 type QueryStage='identity'|'schema'|'ledger_view'|'migration_names'|'owner'|'account_permit'|'pair_permit'|'capture_time'
