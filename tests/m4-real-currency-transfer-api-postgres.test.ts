@@ -13,10 +13,12 @@ import type { Scope } from '../server/model.ts';
 test('real paired currency API requires owner, explicit manual confirmation and v3 export', async () => {
   assert.equal(process.env.CI, 'true');
   assert.equal(process.env.GITHUB_ACTIONS, 'true');
-  assert.ok(['refs/heads/m4-real-currency-transfer-api-qualification','refs/heads/m4-real-currency-transfer-ui-qualification'].includes(process.env.GITHUB_REF ?? ''));
+  assert.ok(['refs/heads/m4-real-currency-transfer-api-qualification','refs/heads/m4-real-currency-transfer-ui-qualification','refs/heads/m4-real-currency-v3-admission-qualification'].includes(process.env.GITHUB_REF ?? ''));
   assert.equal(process.env.GITHUB_REF_TYPE, 'branch');
   assert.equal(process.env.EXPENSEER_CI_M4_REAL_CURRENCY_API, '1');
   assert.equal(process.env.EXPENSEER_CI_M4_REAL_TRANSFER_API, '1');
+  const admission = process.env.GITHUB_REF==='refs/heads/m4-real-currency-v3-admission-qualification';
+  if(admission) assert.equal(process.env.EXPENSEER_CI_M4_V3_ACCOUNT_ADMISSION,'1');
   const url = localDatabaseUrl(process.env.TEST_DATABASE_URL, 'expenseer_test');
   const address = new URL(url);
   assert.equal(address.hostname, '127.0.0.1');
@@ -102,7 +104,7 @@ test('real paired currency API requires owner, explicit manual confirmation and 
       return actor;
     }
     const path='/foreign-transfers',quotePath=path+'/quote',v2='/exports/personal-currency-v2.json',v3='/exports/personal-currency-v3.json';
-    const accounts='/foreign-accounts';
+    const accounts='/foreign-accounts',accountsV3='/foreign-accounts-v3';
     const expectError=(response:Awaited<ReturnType<typeof request>>,status:number,code:string)=>{
       assert.equal(response.status,status);assert.equal(response.json.error.code,code);
       assert.equal(response.headers.get('content-disposition'),null);
@@ -120,12 +122,14 @@ test('real paired currency API requires owner, explicit manual confirmation and 
       const emptyQuote={sourceId:randomUUID(),targetId:randomUUID(),sourceAmount:'1.00',rateTargetMajorPerSourceMajor:'1'};
       const emptyRecord={...emptyQuote,confirmedTargetAmount:'1.00',occurredAt:'2026-08-01T00:00:00+05:30'};
       expectError(await request(path),401,'sign_in_required');
+      if(admission) expectError(await request(accountsV3,undefined,'POST',{name:'Fictional denied',kind:'cash',currencyCode:'USD',openingAmount:'1.00'}),401,'sign_in_required');
       expectError(await request(v3),401,'sign_in_required');
       expectError(await request(path,first),404,'not_found');
       expectError(await quote(first,emptyQuote),404,'not_found');
       expectError(await post(first,path,emptyRecord),404,'not_found');
       expectError(await request(v3,first),404,'not_found');
       assert.notEqual((await features(first)).realCurrencyTransferRecords,true);
+      if(admission) expectError(await post(first,accountsV3,{name:'Fictional denied',kind:'cash',currencyCode:'EUR',openingAmount:'1.00'}),404,'not_found');
       await apply('013_foreign_currency_accounts.up.sql');
       const v2Permit=(actor:Actor)=>pool.query(`INSERT INTO public.foreign_currency_release_permits
         (workspace_id,owner_user_id,export_contract) VALUES($1,$2,'personal-currency-v2')`,[actor.scope.workspaceId,actor.scope.userId]);
@@ -182,6 +186,7 @@ test('real paired currency API requires owner, explicit manual confirmation and 
       await start('rehearsal');
       const marker=await features(first);
       assert.equal(marker.realCurrencyTransferRecords,true);assert.equal(marker.realCurrencyExportV3,true);
+      assert.equal(marker.realCurrencyAccountAdmissionV3===true,admission);
       assert.notEqual(marker.realCurrencyAccounts,true);assert.notEqual(marker.personalCsv,true);assert.notEqual(marker.personalXlsx,true);
       assert.equal((await features(denied)).realCurrencyAccounts,true);
       assert.notEqual((await features(denied)).realCurrencyTransferRecords,true);
@@ -282,6 +287,40 @@ test('real paired currency API requires owner, explicit manual confirmation and 
       expectError(await request(path+'/'+rejected,second),404,'not_found');
       expectError(await request(v3,second),422,'currency_v3_export_unavailable');
       assert.equal((await pool.query('SELECT count(*)::int AS count FROM public.foreign_currency_transfer_records WHERE workspace_id=$1',[second.scope.workspaceId])).rows[0].count,1);
+      if(admission){
+        const body={name:'Fictional additional exact EUR',kind:'cash',currencyCode:'EUR',openingAmount:'-12.34'};
+        const newKey=randomUUID();
+        expectError(await post(denied,accountsV3,body,newKey),404,'not_found');
+        expectError(await post(admin,accountsV3,body,newKey),403,'workspace_required');
+        expectError(await post(first,accountsV3,body,newKey,{'X-CSRF-Token':''}),403,'csrf_denied');
+        expectError(await post(first,accountsV3,body,newKey,{'Origin':'https://example.test'}),403,'origin_denied');
+        expectError(await post(first,accountsV3,{...body,workspaceId:second.scope.workspaceId},newKey),400,'invalid_input');
+        expectError(await post(first,accountsV3,{...body,openingAmount:'1.001'},newKey),400,'invalid_input');
+        const [createdAccount,replayedAccount]=await Promise.all([post(first,accountsV3,body,newKey),post(first,accountsV3,body,newKey)]);
+        assert.equal(createdAccount.status,201);assert.equal(replayedAccount.status,201);assert.deepEqual(createdAccount.json,replayedAccount.json);
+        assert.deepEqual(createdAccount.json,{id:newKey,name:body.name,kind:'cash',currencyCode:'EUR',minorDigits:2,openingMinor:'-1234',openingAmount:'-12.34',version:1,archivedAt:null});
+        expectError(await post(first,accountsV3,{...body,openingAmount:'-12.35'},newKey),409,'idempotency_mismatch');
+        expectError(await request(accounts+'/'+newKey,second),404,'not_found');
+        assert.equal((await request(accounts,first)).json.items.length,5);
+        const changed=await request(v3,first);
+        assert.equal(changed.status,200);assert.deepEqual(changed.json.inrLedger,download.json.inrLedger);
+        assert.deepEqual(changed.json.foreignTransferRecords,download.json.foreignTransferRecords);
+        assert.deepEqual(changed.json.foreignOpeningAccounts.filter((row:{id:string})=>row.id!==newKey),download.json.foreignOpeningAccounts);
+        assert.deepEqual(changed.json.foreignAccountProjections.filter((row:{accountId:string})=>row.accountId!==newKey),download.json.foreignAccountProjections);
+        assert.deepEqual(changed.json.foreignAccountProjections.find((row:{accountId:string})=>row.accountId===newKey),
+          {accountId:newKey,currencyCode:'EUR',minorDigits:2,openingMinor:'-1234',transferDeltaMinor:'0',projectedMinor:'-1234'});
+        expectError(await request(v2,first),422,'currency_v3_export_required');
+        expectError(await post(first,accounts,{...body,name:'Fictional legacy still held'}),422,'currency_v3_export_required');
+        const blockedKey=randomUUID();expectError(await post(second,accountsV3,body,blockedKey),422,'currency_v3_export_unavailable');
+        expectError(await request(accounts+'/'+blockedKey,second),404,'not_found');
+        assert.equal((await request(accounts,second)).json.items.length,2);
+        await start('account-only');expectError(await post(first,accountsV3,body,newKey),404,'not_found');
+        assert.notEqual((await features(first)).realCurrencyAccountAdmissionV3,true);
+        await start('rehearsal');
+        assert.deepEqual((await post(first,accountsV3,body,newKey)).json,createdAccount.json);
+        assert.deepEqual((await request('/dashboard?month=2026-08',first)).json,before.json);
+        assert.deepEqual((await request(reportPath,first)).json,report.json);
+      }
       assert.deepEqual(await migrate(pool),[]);
       assert.deepEqual(await migrationNames(),names);
 
@@ -292,6 +331,8 @@ test('real paired currency API requires owner, explicit manual confirmation and 
         assert.notEqual(identity.json.features?.realCurrencyAccounts,true);
         assert.notEqual(identity.json.features?.realCurrencyTransferRecords,true);
         assert.notEqual(identity.json.features?.realCurrencyExportV3,true);
+        assert.notEqual(identity.json.features?.realCurrencyAccountAdmissionV3,true);
+        if(admission) expectError(await post(first,accountsV3,{name:'Fictional denied',kind:'cash',currencyCode:'EUR',openingAmount:'1.00'}),404,'not_found');
         expectError(await request(accounts,first),404,'not_found');
         expectError(await request(path,first),404,'not_found');
         expectError(await request(path+'/'+key,first),404,'not_found');

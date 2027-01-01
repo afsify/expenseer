@@ -60,7 +60,7 @@ function parseRecord(value:unknown): Transfer {
 
 /** Both release contracts, authenticated owner and reviewed prospective schema
  * must exist. Nothing grants permits or enables this service at startup. */
-async function requireTransferOwner(client:PoolClient,scope:Scope,readOnly:boolean) {
+export async function requireTransferOwner(client:PoolClient,scope:Scope,readOnly:boolean) {
   const schema=await client.query<{present:boolean}>(`SELECT pg_catalog.to_regclass('public.foreign_currency_transfer_records') IS NOT NULL
     AND pg_catalog.to_regclass('public.foreign_currency_transfer_release_permits') IS NOT NULL AS present`);
   if(schema.rows.length!==1||schema.rows[0].present!==true) missing('Foreign transfer record');
@@ -107,6 +107,11 @@ async function v3Snapshot(client:PoolClient,scope:Scope) {
   const body=JSON.stringify(document,null,2)+'\n';
   if(Buffer.byteLength(body,'utf8')>maxBytes) unavailable();
   return {document,body};
+}
+
+/** Called by coordinated account admission inside its own locked transaction. */
+export async function requireCompleteCurrencyV3Snapshot(client:PoolClient,scope:Scope):Promise<void> {
+  await v3Snapshot(client,scope);
 }
 
 /** Prospective accounting records, NOT payment, settlement or bank transfers.

@@ -11,7 +11,7 @@ type Code = keyof typeof precision;
 type Opening = { id: string; name: string; kind: AccountKind; currencyCode: Code; minorDigits: 0|2|3;
   openingMinor: string; openingAmount: string; version: number; archivedAt: string|null };
 type Body = { name: string; kind: AccountKind; currencyCode: Code; openingAmount: string };
-type OpeningAttempt = { kind: 'opening'; key: string; body: Body; expected: Opening; uncertain: boolean };
+type OpeningAttempt = { kind: 'opening'; endpoint: typeof path | '/foreign-accounts-v3'; key: string; body: Body; expected: Opening; uncertain: boolean };
 const path = '/foreign-accounts';
 const filename = 'expenseer-personal-currency-v3.json';
 const idPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -97,8 +97,8 @@ function projectedAmount(row: Projection) {
   const value=BigInt(row.projectedMinor), abs=value<0n?-value:value, factor=10n**BigInt(row.minorDigits);
   return (value<0n?'-':'')+(abs/factor).toString()+(row.minorDigits?'.'+(abs%factor).toString().padStart(row.minorDigits,'0'):'');
 }
-export function RealCurrencyTransfers({ csrf, visible }: {
-  csrf: string; visible: boolean;
+export function RealCurrencyTransfers({ csrf, visible, admissionV3 }: {
+  csrf: string; visible: boolean; admissionV3: boolean;
 }) {
   const request = useRequest<unknown>(path);
   const data = list(request.data);
@@ -145,7 +145,7 @@ export function RealCurrencyTransfers({ csrf, visible }: {
     write.current = task;
     setBusy(true); setError(''); setNotice(''); setExportNotice('');
     try {
-      const receipt = await api<unknown>(original.kind==='opening'?path:pairPath, { method: 'POST', body: original.body, csrf, key: original.key, expectedStatus: 201, signal: task.signal });
+      const receipt = await api<unknown>(original.kind==='opening'?original.endpoint:pairPath, { method: 'POST', body: original.body, csrf, key: original.key, expectedStatus: 201, signal: task.signal });
       if (task.signal.aborted) return;
       if(original.kind==='opening') {
         if(!isOpening(receipt)||(Object.keys(original.expected) as (keyof Opening)[]).some(k=>receipt[k]!==original.expected[k])) throw new Error('Unexpected currency account receipt.');
@@ -173,7 +173,7 @@ export function RealCurrencyTransfers({ csrf, visible }: {
   }
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!data || !pairs || pairs.items.length || blocked || attempt.current || !code(currency) || !name.trim()) return;
+    if (!data || !pairs || (!admissionV3 && pairs.items.length) || blocked || attempt.current || !code(currency) || !name.trim()) return;
     setError(''); setNotice('');
     const digits = precision[currency];
     let minor: bigint;
@@ -183,7 +183,7 @@ export function RealCurrencyTransfers({ csrf, visible }: {
     const body: Body = { name: name.trim(), kind, currencyCode: currency, openingAmount: amount };
     const expected: Opening = { id: key, name: body.name, kind, currencyCode: currency, minorDigits: digits,
       openingMinor: minor.toString(), openingAmount: formatQuoteAmount(minor, digits), version: 1, archivedAt: null };
-    const original: Attempt = { kind:'opening',key, body, expected, uncertain: false };
+    const original: Attempt = { kind:'opening',endpoint:admissionV3?'/foreign-accounts-v3':path,key, body, expected, uncertain: false };
     attempt.current = original; setPending(original);
     void send(original);
   }
@@ -266,9 +266,10 @@ export function RealCurrencyTransfers({ csrf, visible }: {
           <strong>{row.name}</strong><span>{accountLabels[row.kind]} · {row.currencyCode} · {row.minorDigits} decimals{row.archivedAt ? ' · Archived' : ''}</span>
           <span>Opening amount: {row.openingAmount} {row.currencyCode}</span>
         </li>)}</ul> : <p>No currency opening accounts yet.</p>}
-        {pairs?.items.length ? <p>New currency opening accounts are held after the first pair until coordinated version 3 account admission is available.</p> : <form className="field-stack" onSubmit={submit}>
+        {!admissionV3 && pairs?.items.length ? <p>New currency opening accounts are held after the first pair until coordinated version 3 account admission is available.</p> : <form className="field-stack" onSubmit={submit}>
           <fieldset className="field-stack" disabled={blocked || !pairs}>
             <legend>Create currency opening account</legend>
+            {admissionV3&&<p>New accounts are recorded only when a complete version 3 ledger export remains available.</p>}
             <label><span>Account name</span><input name="currencyName" value={name} onChange={event => setName(event.target.value)} required maxLength={80} /></label>
             <label><span>Account type</span><select name="currencyKind" value={kind} onChange={event => setKind(event.target.value as AccountKind)}>
               {Object.entries(accountLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}

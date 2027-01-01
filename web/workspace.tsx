@@ -325,7 +325,7 @@ function Operations({ signOut }: { signOut: () => void }) {
   </main>;
 }
 
-type WorkspaceIdentity = Identity & { features?: { reconciliation?: boolean; personalCsv?: boolean; personalXlsx?: boolean; foreignAccountDrafts?: boolean; foreignTransferDrafts?: boolean; realCurrencyAccounts?: boolean; realCurrencyTransferRecords?: boolean; realCurrencyExportV3?: boolean; labels?: boolean; budgets?: boolean; goals?: boolean; plannedPayments?: boolean; recurringReminders?: boolean; transactionTemplates?: boolean; expenseForecast?: boolean; savedHistoryFilters?: boolean; categoryRules?: boolean; bulkExpenseCategory?: boolean; reportingExclusions?: boolean } };
+type WorkspaceIdentity = Identity & { features?: { reconciliation?: boolean; personalCsv?: boolean; personalXlsx?: boolean; foreignAccountDrafts?: boolean; foreignTransferDrafts?: boolean; realCurrencyAccounts?: boolean; realCurrencyTransferRecords?: boolean; realCurrencyExportV3?: boolean; realCurrencyAccountAdmissionV3?: boolean; labels?: boolean; budgets?: boolean; goals?: boolean; plannedPayments?: boolean; recurringReminders?: boolean; transactionTemplates?: boolean; expenseForecast?: boolean; savedHistoryFilters?: boolean; categoryRules?: boolean; bulkExpenseCategory?: boolean; reportingExclusions?: boolean } };
 
 export function Workspace({ enableCsvImport = false, enableCategoryReports = false, enableReconciliation = false }: {
   enableCsvImport?: boolean; enableCategoryReports?: boolean; enableReconciliation?: boolean;
@@ -529,7 +529,7 @@ export function Workspace({ enableCsvImport = false, enableCategoryReports = fal
         <PersonalXlsxDownload key={identity.csrfToken} />}
       {identity.features?.realCurrencyTransferRecords === true && identity.features?.realCurrencyExportV3 === true &&
         <div hidden={active !== '/app/preferences'}>
-          <RealCurrencyTransfers key={identity.csrfToken} csrf={identity.csrfToken} visible={active === '/app/preferences'} />
+          <RealCurrencyTransfers key={identity.csrfToken} csrf={identity.csrfToken} visible={active === '/app/preferences'} admissionV3={identity.features?.realCurrencyAccountAdmissionV3 === true} />
         </div>}
       {identity.features?.realCurrencyAccounts === true &&
         <div hidden={active !== '/app/preferences'}>

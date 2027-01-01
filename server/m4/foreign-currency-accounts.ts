@@ -9,6 +9,7 @@ import type { Scope } from '../model.ts';
 import { identifier } from '../validation.ts';
 import { foreignCurrencyTableExists } from './currency-export-guard.ts';
 import { requireCompleteCurrencySnapshot } from './personal-currency-export.ts';
+import { personalCurrencyV3Contract, requireTransferOwner, requireCompleteCurrencyV3Snapshot } from './foreign-currency-transfers.ts';
 
 const currencyCodes = ['AED', 'EUR', 'GBP', 'JPY', 'KWD', 'USD'] as const;
 type CurrencyCode = typeof currencyCodes[number];
@@ -46,7 +47,8 @@ function output(row: AccountRow) {
  * Callers must supply authenticated server-derived owner scope.
  */
 export function foreignCurrencyAccounts(pool: Pool, release: Readonly<{ enabled?: boolean; exportContract?: string }> = {}) {
-  const configured = release.enabled === true && release.exportContract === contract;
+  const v3Admission = release.enabled === true && release.exportContract === personalCurrencyV3Contract;
+  const configured = release.enabled === true && (release.exportContract === contract || v3Admission);
 
   async function scoped<T>(raw: Scope, readOnly: boolean, execute: (client: PoolClient, scope: Scope) => Promise<T>) {
     if (!configured) throw new HttpError(404, 'not_found', 'Foreign currency accounts are unavailable.');
@@ -63,6 +65,7 @@ export function foreignCurrencyAccounts(pool: Pool, release: Readonly<{ enabled?
         AND NOT EXISTS (SELECT 1 FROM public.operational_admins a WHERE a.user_id=m.user_id)`
         + (readOnly ? '' : ' FOR SHARE OF m,u,s,p'), [scope.workspaceId, scope.userId, contract]);
       if (rows.length !== 1) missing('Foreign currency account');
+      if(v3Admission) await requireTransferOwner(client,scope,readOnly);
       return execute(client, scope);
     }, readOnly);
   }
@@ -112,7 +115,8 @@ export function foreignCurrencyAccounts(pool: Pool, release: Readonly<{ enabled?
         [...ids, item.name, item.kind, item.currencyCode, unit.minorDigits, openingMinor]);
         // Validate full scoped snapshot including this candidate, before commit.
         // Any unavailable export aborts the insert, not merely the HTTP response.
-        await requireCompleteCurrencySnapshot(client, scope);
+        if(v3Admission) await requireCompleteCurrencyV3Snapshot(client,scope);
+        else await requireCompleteCurrencySnapshot(client, scope);
         return output(row);
       });
     },

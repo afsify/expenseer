@@ -215,3 +215,27 @@ the former v2 route/marker behavior and cannot read or write v3 records.
 A later coordinated v3 UI/account-creation release must implement v3 admission
 for any additional accounts after a pair exists. No INR-to-foreign posting or
 live FX API is added.
+
+## Coordinated v3 account admission and Settings rehearsal
+
+The paired transfer Settings branch qualifies the v3 panel and retains the
+separate v2-only panel unchanged. The subsequent
+`m4-real-currency-v3-admission-qualification` branch adds the separate
+`POST /api/v1/foreign-accounts-v3` route only with the existing strict pair
+rehearsal gate and `EXPENSEER_CI_M4_V3_ACCOUNT_ADMISSION=1`. The
+`realCurrencyAccountAdmissionV3` marker appears only for the permitted v3
+owner and chooses this endpoint in Settings. The old v2 admission route
+is not promoted; after a pair exists, its new inserts and v2 download remain
+fail-closed. An exact replay of an already committed record does not insert
+anything and stays governed by its original endpoint.
+
+The new endpoint uses the existing account validation and same-key contract,
+shares both v2 and v3 owner permits within its transaction before acquiring
+the existing workspace-mutation then foreign-account advisory locks, and
+checks a complete bounded v3 snapshot including the candidate before commit.
+Any missing permission, invalid amount, count or byte limit, or incomplete
+snapshot aborts a new insert. The new account has a separate currency
+projection with zero transfer delta; existing records and projections remain
+unchanged. Account edits, deletion, global writer admission, restore/import,
+production migrations/provisioning and ordinary/hosted feature activation
+remain outside this rehearsal. No real funds movement or live rates.
