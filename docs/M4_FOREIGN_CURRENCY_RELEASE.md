@@ -49,7 +49,7 @@ exists. Detection and reads use the same read-only repeatable-read transaction;
 permission or query errors never mean no records. Migration 013 must be applied
 offline before enabling any permit, and concurrent account writes after an
 export snapshot belong to the next export. Existing filtered history exports
-remain explicitly partial INR history. The JSON attachment has a gated HTTP rehearsal (no UI), not a reason to
+remain explicitly partial INR history. The JSON attachment has a gated HTTP and Settings rehearsal, not a reason to
 activate a workspace. Before deployment, coordinate backup/restore/import,
 ownership/runtime grants, future posting fields, migration readiness, managed
 provisioner catalogue and globally enforced export size/cardinality admission.
@@ -82,8 +82,10 @@ and explicit owner permit expose the
 list/detail/create endpoints at `/api/v1/foreign-accounts` and the complete JSON
 attachment at `/api/v1/exports/personal-currency-v2.json`. The normal
 `start.ts`, hosted runtime, and environment configuration never pass the option.
-No UI or public feature marker is introduced. Standard authenticated workspace
-scope, CSRF and same-origin checks apply. Create accepts only the validated
+A server-derived Settings marker is emitted only for the same disposable
+identity and an authenticated owner with a permit. It is absent for ordinary,
+hosted, unpermitted or operational-admin sessions. Standard authenticated
+workspace scope, CSRF and same-origin checks apply. Create accepts only the validated
 body and a UUID Idempotency-Key header; same key/body replays the same record,
 a conflicting body is denied, and no caller supplies owner/workspace/id.
 
@@ -98,3 +100,26 @@ posting records, cardinality/byte bounds, all writers participating in the
 same protocol, restore compatibility and operational grants must be designed
 before a real permit may be provisioned. No normal route is allowed to activate
 foreign accounts in this revision.
+
+## Settings rehearsal
+
+The dedicated `m4-real-currency-ui-qualification` branch runs the earlier
+actual HTTP qualification before the browser flow. Only its disposable
+starter enrolls fictional owners and inserts permits (two permitted, one
+unpermitted). Application startup and runtime never insert permits.
+
+The Settings panel displays exact signed opening amounts and currency unit
+precision, without current foreign balances or postings. Pending create uses
+one immutable request key/body until receipt confirmation, retains it across
+in-app navigation, and never writes retry data to browser storage. Leaving or
+reloading the workspace clears temporary retry state; the user must check the
+list before making another account. A lost response must be resolved by retrying
+the same request. A verified empty foreign list may show legacy export buttons;
+with foreign rows or an uncertain pending write, the panel explains why legacy
+CSV/XLSX cannot be used and offers the versioned JSON attachment. The backend
+remains authoritative and independently refuses partial legacy exports.
+
+The browser test exercises actual login, exact decimal validation, committed
+response-loss replay after navigation, JSON download parsing, another owner,
+unpermitted and ordinary restart denial, unchanged INR and empty browser data
+stores. This is source qualification only, not a deployment or real migration.

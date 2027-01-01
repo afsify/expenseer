@@ -74,6 +74,10 @@ export function foreignCurrencyAccounts(pool: Pool, release: Readonly<{ enabled?
     return row ?? missing('Foreign currency account');
   }
   return {
+    async available(raw: Scope): Promise<boolean> {
+      try { return await scoped(raw, true, async () => true); }
+      catch (error) { if (error instanceof HttpError && error.status === 404) return false; throw error; }
+    },
     create(raw: Scope, input: unknown) {
       return scoped(raw, false, async (client, scope) => {
         const item = check(accountInput, input);

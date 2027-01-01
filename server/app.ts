@@ -76,10 +76,19 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
     && origin === 'http://127.0.0.1:4173'
     && process.env.CI === 'true' && process.env.GITHUB_ACTIONS === 'true'
     && process.env.GITHUB_REF_TYPE === 'branch'
-    && process.env.GITHUB_REF === 'refs/heads/m4-real-currency-api-qualification'
+    && ['refs/heads/m4-real-currency-api-qualification','refs/heads/m4-real-currency-ui-qualification'].includes(process.env.GITHUB_REF ?? '')
     && process.env.EXPENSEER_CI_M4_REAL_CURRENCY_API === '1'
     ? { enabled: true, exportContract: personalCurrencyExportContract } : null;
   const realAccounts = m4Release ? foreignCurrencyAccounts(pool, m4Release) : null;
+  async function realCurrencyFixtureIdentity(req: Request, owner: Scope): Promise<boolean> {
+    if (!realAccounts || req.socket.remoteAddress !== '127.0.0.1') return false;
+    const identity = await pool.query(`SELECT 1 FROM public.users u JOIN pg_catalog.pg_roles r ON r.rolname=current_user
+      WHERE u.id=$1 AND right(u.email,13)='@example.test'
+      AND current_database()='expenseer_test' AND current_user='expenseer_test'
+      AND current_user=session_user AND inet_server_addr()=inet '127.0.0.1' AND inet_server_port()=55432
+      AND NOT r.rolsuper AND NOT r.rolbypassrls AND NOT r.rolcreatedb AND NOT r.rolcreaterole`, [owner.userId]);
+    return identity.rowCount === 1;
+  }
   const forecastEnabled = !hosted && localTest && enableExpenseForecast && enablePlannedPayments && enableRecurringReminders;
   const cookieOptions = { httpOnly: true, sameSite: 'strict' as const, path: '/api/v1', secure: hosted };
   const apiRate = fixedWindow(300, 60_000);
@@ -209,9 +218,13 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
     res.json({ reset: true });
   });
 
-  auth.get('/me', authenticated, (req, res: Res) => {
-    const { name, workspaceId, workspaceName, plan, showArchivedAccounts, csrfToken, isAdmin } = res.locals.session!;
+  auth.get('/me', authenticated, async (req, res: Res) => {
+    const { name, workspaceId, workspaceName, plan, showArchivedAccounts, csrfToken, isAdmin, userId } = res.locals.session!;
+    const realCurrencyOwner = realAccounts && workspaceId && !isAdmin && plan === 'free'
+      && await realCurrencyFixtureIdentity(req, { workspaceId, userId })
+      && await realAccounts.available({ workspaceId, userId });
     const features = {
+      ...(realCurrencyOwner ? { realCurrencyAccounts: true } : {}),
       ...(!hosted && enableReconciliation && workspaceId && !isAdmin && plan === 'free' ? { reconciliation: true } : {}),
       ...(m4Transfers && req.socket.remoteAddress === '127.0.0.1' && workspaceId && !isAdmin && plan === 'free' ? { foreignTransferDrafts: true } : {}),
       ...(m4Drafts && req.socket.remoteAddress === '127.0.0.1' && workspaceId && !isAdmin && plan === 'free' ? { foreignAccountDrafts: true } : {}),
@@ -274,14 +287,7 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
     const requireRealCurrencyRequest = async (req: Request, res: Res) => {
       if (req.socket.remoteAddress !== '127.0.0.1') throw new HttpError(404, 'not_found', 'This API route is unavailable.');
       if (Object.keys(req.query).length) throw new HttpError(400, 'invalid_input', 'No currency account or export filters are supported.');
-      // Do not let a mistakenly supplied pool expose real user data in this
-      // rehearsal: require the disposable role/database/loopback and test owner.
-      const identity = await pool.query(`SELECT 1 FROM public.users u JOIN pg_catalog.pg_roles r ON r.rolname=current_user
-        WHERE u.id=$1 AND right(u.email,13)='@example.test'
-        AND current_database()='expenseer_test' AND current_user='expenseer_test'
-        AND current_user=session_user AND inet_server_addr()=inet '127.0.0.1' AND inet_server_port()=55432
-        AND NOT r.rolsuper AND NOT r.rolbypassrls AND NOT r.rolcreatedb AND NOT r.rolcreaterole`, [scope(res).userId]);
-      if (identity.rowCount !== 1) throw new HttpError(404, 'not_found', 'This API route is unavailable.');
+      if (!await realCurrencyFixtureIdentity(req, scope(res))) throw new HttpError(404, 'not_found', 'This API route is unavailable.');
     };
     privateApi.get('/foreign-accounts', async (req, res: Res) => {
       await requireRealCurrencyRequest(req, res);

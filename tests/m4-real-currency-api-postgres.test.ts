@@ -13,7 +13,7 @@ import type { Scope } from '../server/model.ts';
 test('real currency account API requires explicit readiness, authenticated owner and CSRF', async () => {
   assert.equal(process.env.CI, 'true');
   assert.equal(process.env.GITHUB_ACTIONS, 'true');
-  assert.equal(process.env.GITHUB_REF, 'refs/heads/m4-real-currency-api-qualification');
+  assert.ok(['refs/heads/m4-real-currency-api-qualification','refs/heads/m4-real-currency-ui-qualification'].includes(process.env.GITHUB_REF ?? ''));
   assert.equal(process.env.GITHUB_REF_TYPE, 'branch');
   assert.equal(process.env.EXPENSEER_CI_M4_REAL_CURRENCY_API, '1');
   const url = localDatabaseUrl(process.env.TEST_DATABASE_URL, 'expenseer_test');
@@ -114,6 +114,7 @@ test('real currency account API requires explicit readiness, authenticated owner
       expectError(await request(path),401,'sign_in_required');
       expectError(await request(download),401,'sign_in_required');
       expectError(await request(path,first),404,'not_found');
+      assert.notEqual((await request('/auth/me',first)).json.features?.realCurrencyAccounts,true);
       expectError(await request(download,first),404,'not_found');
       expectError(await post(first,input),404,'not_found');
       const up=await readFile(new URL('../server/m4/release/013_foreign_currency_accounts.up.sql',import.meta.url),'utf8');
@@ -131,6 +132,8 @@ test('real currency account API requires explicit readiness, authenticated owner
       expectError(await post(denied,input),404,'not_found');
       expectError(await request(download,denied),404,'not_found');
       assert.deepEqual((await request(path,first)).json,{items:[],openingAccountsOnly:true});
+      assert.equal((await request('/auth/me',first)).json.features?.realCurrencyAccounts,true);
+      assert.notEqual((await request('/auth/me',denied)).json.features?.realCurrencyAccounts,true);
       // Existing INR API remains usable and its full nonempty snapshot is preserved.
       const cash=await request('/accounts',first,'POST',{name:'Fictional INR account',kind:'cash',opening:'75.00'},{'Idempotency-Key':randomUUID()});
       assert.equal(cash.status,201);
@@ -213,7 +216,9 @@ test('real currency account API requires explicit readiness, authenticated owner
       // option is absent in ordinary app startup. Hosted ingress is also excluded.
       for (const mode of ['ordinary','hosted'] as const) {
         await start(mode);
-        assert.equal((await request('/auth/me',first)).status,200);
+        const identity=await request('/auth/me',first);
+        assert.equal(identity.status,200);
+        assert.notEqual(identity.json.features?.realCurrencyAccounts,true);
         expectError(await request(path,first),404,'not_found');
         expectError(await request(path+'/'+key,first),404,'not_found');
         expectError(await post(first,input),404,'not_found');
