@@ -1575,11 +1575,15 @@ try {
    const response=await fetch('/api/v1/transactions/'+source.id,{method:'PATCH',
     headers:{'Content-Type':'application/json','X-CSRF-Token':identity.csrfToken,'Idempotency-Key':crypto.randomUUID()},
     body:JSON.stringify({version:source.version,transaction:{kind:'expense',accountId:source.accountId,
-     categoryId:source.categoryId,amount:'2.03',occurredAt:'2026-06-17T08:25:00Z',notes:source.notes}})});
+     categoryId:source.categoryId,amount:'2.03',occurredAt:source.occurredAt,notes:source.notes+' (stale revision)'}})});
    return {status:response.status,body:await response.json()};
   },unchanged.source);
   assert.equal(stalePost.status,200);
   assert.equal(stalePost.body.version,3);
+  assert.equal(stalePost.body.notes,unchanged.source.notes+' (stale revision)');
+  for(const field of ['id','kind','accountId','destinationId','categoryId','amountPaise','occurredAt','voidedAt']){
+   assert.equal(stalePost.body[field],unchanged.source[field]);
+  }
   await button('Save category split',draftSelector+' button');
   await check(selector=>[...document.querySelectorAll(selector+' button')].some(b=>b.innerText.trim()==='Refresh transaction details'),
    'stale mutation requires explicit refresh',panelSelector);
