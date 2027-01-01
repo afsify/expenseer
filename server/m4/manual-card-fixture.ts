@@ -22,8 +22,9 @@ const creditFields='id,account_id AS "accountId",statement_id AS "statementId",c
 function unavailable():never{throw new HttpError(422,'card_fixture_unavailable','A complete manual card statement fixture snapshot is unavailable.');}
 function requireProcess(){
   if(process.env.CI!=='true'||process.env.GITHUB_ACTIONS!=='true'||process.env.GITHUB_REF_TYPE!=='branch'
-    ||!['refs/heads/m4-manual-card-statement-storage-qualification','refs/heads/m4-manual-card-statement-api-qualification'].includes(process.env.GITHUB_REF??'')
-    ||(process.env.GITHUB_REF==='refs/heads/m4-manual-card-statement-api-qualification'&&process.env.EXPENSEER_CI_M4_CARD_API!=='1')
+    ||!['refs/heads/m4-manual-card-statement-storage-qualification','refs/heads/m4-manual-card-statement-api-qualification','refs/heads/m4-manual-card-statement-ui-qualification'].includes(process.env.GITHUB_REF??'')
+    ||(['refs/heads/m4-manual-card-statement-api-qualification','refs/heads/m4-manual-card-statement-ui-qualification'].includes(process.env.GITHUB_REF??'')&&process.env.EXPENSEER_CI_M4_CARD_API!=='1')
+    ||(process.env.GITHUB_REF==='refs/heads/m4-manual-card-statement-ui-qualification'&&process.env.EXPENSEER_CI_M4_CARD_UI!=='1')
     ||process.env.EXPENSEER_CI_M4_CARD_FIXTURE!=='1'||process.platform!=='linux'||process.getuid?.()===0)throw new Error('Manual card fixture unavailable.');
 }
 async function requireDatabase(client:PoolClient){

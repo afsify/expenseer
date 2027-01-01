@@ -13,7 +13,8 @@ import type { Scope } from '../server/model.ts';
 test('manual card fixture API requires readiness, authenticated owner and exact confirmation', async () => {
   assert.equal(process.env.CI, 'true');
   assert.equal(process.env.GITHUB_ACTIONS, 'true');
-  assert.equal(process.env.GITHUB_REF,'refs/heads/m4-manual-card-statement-api-qualification');
+  assert.ok(['refs/heads/m4-manual-card-statement-api-qualification','refs/heads/m4-manual-card-statement-ui-qualification'].includes(process.env.GITHUB_REF??''));
+  if(process.env.GITHUB_REF==='refs/heads/m4-manual-card-statement-ui-qualification')assert.equal(process.env.EXPENSEER_CI_M4_CARD_UI,'1');
   assert.equal(process.env.GITHUB_REF_TYPE, 'branch');
   assert.equal(process.env.EXPENSEER_CI_M4_CARD_FIXTURE,'1');
   assert.equal(process.env.EXPENSEER_CI_M4_CARD_API,'1');
