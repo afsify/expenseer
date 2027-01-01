@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import type { Server } from 'node:http';
 import test from 'node:test';
@@ -46,7 +46,7 @@ test('real currency account API requires explicit readiness, authenticated owner
     async function start(mode:'rehearsal'|'ordinary'|'hosted') {
       await stop();
       phase=mode;
-      ingress=mode==='hosted'?randomUUID():undefined;
+      ingress=mode==='hosted'?randomBytes(32).toString('hex'):undefined;
       const app=createApp({pool,origin,localTest:true,enablePersonalCsv:true,enableCategoryReports:true,
         ...(mode==='ordinary'?{}:{realCurrencyReleaseFixture:'synthetic-only'}),hostedIngressToken:ingress});
       server=await new Promise<Server>((resolve,reject)=>{
