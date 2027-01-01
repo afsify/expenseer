@@ -1,0 +1,42 @@
+# Isolated pure covered INR position composition, no real ledger/fixture combination or deployment.
+name: Expenseer M4 covered INR position snapshot contract
+on:
+  push:
+    branches:
+      - m4-covered-inr-position-qualification
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    if: github.ref_type == 'branch' && github.ref_name == 'm4-covered-inr-position-qualification'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.23.5'
+      - name: Verify exact covered position source and synthetic test
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(node --version)" = v22.23.5
+          test "$(id -u)" -ne 0
+          test ! -e .env && test ! -L .env
+          printf '%s  %s\n' '45ad76de6103336d7a15187fe6fa1593bbcbf84dd40a6d0398a0790b53a8b770' shared/m4/manual-net-worth.ts | sha256sum --check --status
+          printf '%s  %s\n' 'cb43704475fdc71ef83d065a2517110def198be9574fb059bc8c213041b72a37' tests/m4-manual-net-worth.test.ts | sha256sum --check --status
+      - name: Install locked dependencies and check types and lint
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run typecheck
+          npm run lint
+      - name: Run covered position contract and existing baseline, investment, debt and FX arithmetic
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm test
+          node --experimental-test-isolation=none --test tests/m4-manual-net-worth.test.ts tests/m4-manual-investments.test.ts tests/m4-manual-debt.test.ts tests/m4-manual-fx.test.ts
