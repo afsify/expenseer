@@ -20,7 +20,7 @@ import type { PoolClient } from 'pg';
 
 test('combined financial inventory uses one independent disposable read-only workspace snapshot',async()=>{
   assert.equal(process.env.CI,'true');assert.equal(process.env.GITHUB_ACTIONS,'true');assert.equal(process.env.GITHUB_REF_TYPE,'branch');
-  assert.equal(process.env.GITHUB_REF,'refs/heads/m4-combined-financial-v4-recurring-templates-qualification');
+  assert.equal(process.env.GITHUB_REF,'refs/heads/m4-combined-financial-v4-filters-rules-qualification');
   assert.equal(process.env.EXPENSEER_CI_M4_COMBINED_INVENTORY,'1');
   const url=localDatabaseUrl(process.env.TEST_DATABASE_URL,'expenseer_test'),target=new URL(url);
   assert.equal(target.hostname,'127.0.0.1');assert.equal(target.port,'55432');assert.equal(target.username,'expenseer_test');assert.match(target.password,/^[A-F0-9]{48}$/);
@@ -202,15 +202,50 @@ test('combined financial inventory uses one independent disposable read-only wor
     assert.deepEqual(recurring.inrLedger,planned.inrLedger);
     assert.equal(recurring.inrLedger.accounts.find((a:{id:string})=>a.id===card.id).version,2);
     assert.equal(recurring.inrLedger.categories.find((c:{id:string})=>c.id===category.id).version,2);
+    // Actual scoped preferences preserve JSON, not a query or applied rule.
+    const filterId=randomUUID(),emptyFilterId=randomUUID(),ruleId=randomUUID();
+    const filter={accountId:card.id.toUpperCase(),categoryId:category.id,kind:'expense',search:'=Fictional search',includeVoided:false,from:'2028-02-29',to:'2028-02-29'};
+    await pool.query("INSERT INTO public.saved_history_filters(workspace_id,user_id,id,name,filters) VALUES($1,$2,$3,'Fictional foreign filter','{}'::jsonb)",[denied.workspaceId,denied.userId,randomUUID()]);
+    await assert.rejects(pool.query("INSERT INTO public.category_rules(workspace_id,id,name,needle,kind,category_id) VALUES($1,$2,'Fictional foreign rule','Fictional needle','expense',$3)",[denied.workspaceId,randomUUID(),category.id]),{code:'23503'});
+    await inTransaction(pool,async client=>{
+      const initial=await probeCombinedInventoryInSnapshot(client,ledgerOwner);assert.equal(initial.savedHistoryFilters,0);assert.equal(initial.categoryRules,0);
+      await inTransaction(pool,async writer=>{
+        await writer.query("INSERT INTO public.saved_history_filters(workspace_id,user_id,id,name,filters,version) VALUES($1,$2,$3,'Fictional filter',$4::jsonb,2),($1,$2,$5,'Fictional empty filter','{}'::jsonb,1)",[ledgerOwner.workspaceId,ledgerOwner.userId,filterId,JSON.stringify(filter),emptyFilterId]);
+        await writer.query("INSERT INTO public.category_rules(workspace_id,id,name,needle,kind,category_id,version) VALUES($1,$2,'Fictional rule','=Fictional needle','expense',$3,3)",[ledgerOwner.workspaceId,ruleId,category.id]);
+      });
+      const pinned=JSON.parse(await readCombinedCandidateInSnapshot(client,ledgerOwner));assert.deepEqual(pinned.inventory,initial);assert.deepEqual(pinned.preferences,{savedHistoryFilters:[],categoryRules:[]});
+    },true);
+    const preferences=JSON.parse(await readCombinedCandidate(pool,ledgerOwner));assert.equal(preferences.inventory.savedHistoryFilters,2);assert.equal(preferences.inventory.categoryRules,1);
+    assert.deepEqual(preferences.preferences,{savedHistoryFilters:[{id:filterId,name:'Fictional filter',filters:filter,version:2},{id:emptyFilterId,name:'Fictional empty filter',filters:{},version:1}].sort((a,b)=>a.id.localeCompare(b.id)),
+      categoryRules:[{id:ruleId,name:'Fictional rule',needle:'=Fictional needle',kind:'expense',categoryId:category.id,version:3}]});
+    assert.deepEqual(preferences.inrLedger,recurring.inrLedger);assert.deepEqual(preferences.planning,recurring.planning);
+    await assert.rejects(pool.query("INSERT INTO public.saved_history_filters(workspace_id,user_id,id,name,filters) VALUES($1,$2,$3,'FICTIONAL FILTER','{}'::jsonb)",[ledgerOwner.workspaceId,ledgerOwner.userId,randomUUID()]),{code:'23505'});
+    // Malformed JSON may exist at SQL level but is never silently reconstructed.
+    const invalidId=randomUUID();
+    await pool.query("INSERT INTO public.saved_history_filters(workspace_id,user_id,id,name,filters) VALUES($1,$2,$3,'Fictional unknown filter',$4::jsonb)",[ledgerOwner.workspaceId,ledgerOwner.userId,invalidId,JSON.stringify({limit:100})]);
+    await assert.rejects(readCombinedCandidate(pool,ledgerOwner),{code:'combined_candidate_unavailable'});
+    await pool.query('DELETE FROM public.saved_history_filters WHERE workspace_id=$1 AND user_id=$2 AND id=$3',[ledgerOwner.workspaceId,ledgerOwner.userId,invalidId]);
+    // Same workspace but another verified owner: independent total count cannot
+    // be satisfied by requesting owner's filtered rows; fail closed (no leak).
+    const otherOwner=await owner();
+    await pool.query('UPDATE public.memberships SET workspace_id=$1 WHERE user_id=$2',[ledgerOwner.workspaceId,otherOwner.userId]);
+    await pool.query("INSERT INTO public.saved_history_filters(workspace_id,user_id,id,name,filters) VALUES($1,$2,$3,'Fictional other owner filter','{}'::jsonb)",[ledgerOwner.workspaceId,otherOwner.userId,randomUUID()]);
+    assert.equal((await inTransaction(pool,c=>probeCombinedInventoryInSnapshot(c,ledgerOwner),true)).savedHistoryFilters,3);
+    await assert.rejects(readCombinedCandidate(pool,ledgerOwner),{code:'combined_candidate_unavailable'});
+    await pool.query('DELETE FROM public.saved_history_filters WHERE workspace_id=$1 AND user_id=$2',[ledgerOwner.workspaceId,otherOwner.userId]);
+    await pool.query('UPDATE public.memberships SET workspace_id=$1 WHERE user_id=$2',[otherOwner.workspaceId,otherOwner.userId]);
     // A remaining omitted table must still be refused in a fresh snapshot.
     await inTransaction(pool,async client=>{
-      const initial=await probeCombinedInventoryInSnapshot(client,ledgerOwner);assert.equal(initial.savedHistoryFilters,0);
-      await pool.query("INSERT INTO public.saved_history_filters(workspace_id,user_id,id,name,filters) VALUES($1,$2,$3,'Fictional omitted filter','{}'::jsonb)",[ledgerOwner.workspaceId,ledgerOwner.userId,randomUUID()]);
-      const pinned=JSON.parse(await readCombinedCandidateInSnapshot(client,ledgerOwner));assert.deepEqual(pinned.inventory,initial);assert.deepEqual(pinned.planning,recurring.planning);
+      const initial=await probeCombinedInventoryInSnapshot(client,ledgerOwner);assert.equal(initial.reportingExclusionEvents,0);
+      await inTransaction(pool,async writer=>{
+        await writer.query('UPDATE public.transactions SET version=2 WHERE workspace_id=$1 AND id=$2',[ledgerOwner.workspaceId,spent.id]);
+        await writer.query('INSERT INTO public.reporting_exclusion_events(workspace_id,transaction_id,transaction_version,actor_id,excluded) VALUES($1,$2,2,$3,true)',[ledgerOwner.workspaceId,spent.id,ledgerOwner.userId]);
+      });
+      const pinned=JSON.parse(await readCombinedCandidateInSnapshot(client,ledgerOwner));assert.deepEqual(pinned.inventory,initial);assert.deepEqual(pinned.preferences,preferences.preferences);
     },true);
     await assert.rejects(readCombinedCandidate(pool,ledgerOwner),{code:'combined_candidate_unavailable'});
     const unrelated=await inTransaction(pool,c=>probeCombinedInventoryInSnapshot(c,empty),true);
-    assert.equal(unrelated.labels,0);assert.equal(unrelated.transactionLabels,0);assert.equal(unrelated.monthlyBudgets,0);assert.equal(unrelated.savingsGoals,0);assert.equal(unrelated.plannedPayments,0);assert.equal(unrelated.recurringReminders,0);assert.equal(unrelated.transactionTemplates,0);assert.equal(unrelated.savedHistoryFilters,0);
+    assert.equal(unrelated.labels,0);assert.equal(unrelated.transactionLabels,0);assert.equal(unrelated.monthlyBudgets,0);assert.equal(unrelated.savingsGoals,0);assert.equal(unrelated.plannedPayments,0);assert.equal(unrelated.recurringReminders,0);assert.equal(unrelated.transactionTemplates,0);assert.equal(unrelated.savedHistoryFilters,0);assert.equal(unrelated.categoryRules,0);assert.equal(unrelated.reportingExclusionEvents,0);
     assert.equal(await readPersonalCsv(pool,empty),beforeSchemas);
   }finally{await pool.end();}
 });

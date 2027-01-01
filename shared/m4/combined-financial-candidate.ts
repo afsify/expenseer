@@ -49,6 +49,14 @@ const recurringReminder=scope.extend({id,title:planningTitle,amountPaise:positiv
   .refine(r=>r.lastCompletedDueDate===null||r.lastCompletedDueDate<r.nextDueDate);
 const transactionTemplate=scope.extend({id,title:planningTitle,kind:z.enum(directions),accountId:id,accountVersion:version,categoryId:id,categoryVersion:version,
   amountPaise:positive,notes:z.string().refine(v=>[...v].length<=500&&!v.includes('\0')),archivedAt:timestamp.nullable(),version});
+// Stored canonical filter shape mirrors the existing input contract without
+// trimming/reconstructing persisted values or applying the search/rule.
+const storedText=(max:number)=>z.string().min(1).max(max).refine(v=>v===v.trim()&&[...v].every(c=>{const code=c.charCodeAt(0);return code>=32&&(code<127||code>159);}));
+const storedFilters=z.strictObject({accountId:z.uuid().optional(),categoryId:z.uuid().optional(),kind:z.enum(transactionKinds).optional(),
+  search:z.string().min(1).max(120).refine(v=>v===v.trim()&&!v.includes('\0')).optional(),includeVoided:z.boolean().optional(),
+  from:planningDate.optional(),to:planningDate.optional()}).refine(v=>!v.from||!v.to||v.from<=v.to);
+const savedHistoryFilter=scope.extend({id,name:storedText(60),filters:storedFilters,version});
+const categoryRule=scope.extend({id,name:storedText(60),needle:storedText(120),kind:z.enum(directions),categoryId:id,version});
 const foreignAccount=scope.extend({id,name,kind:z.enum(accountKinds),currencyCode:currency,minorDigits:digits,openingMinor:signed,version,archivedAt:timestamp.nullable(),createdAt:timestamp});
 const foreignTransfer=scope.extend({id,sourceId:id,targetId:id,sourceCurrency:currency,targetCurrency:currency,sourceDigits:digits,targetDigits:digits,
   debitMinor:negative,creditMinor:positive,rateTargetMajorPerSourceMajor:z.string().max(22),rounded:z.boolean(),occurredAt:timestamp,recordedAt:timestamp});
@@ -58,25 +66,25 @@ const holding=scope.extend({id,label:name,acquiredDate:date,historicalCostPaise:
 const valuation=scope.extend({id,holdingId:id,date,recordedValuePaise:nonnegative});
 const statement=scope.extend({id,accountId:id,periodStart:date,periodEnd:date,dueDate:date,billedAmountPaise:nonnegative,billedPrincipalPaise:nonnegative.nullable(),minimumDueAtIssuePaise:nonnegative.nullable()});
 const credit=scope.extend({id,accountId:id,statementId:id,creditedDate:date,amountCreditedPaise:positive});
-const caps={accounts:1000,categories:1000,transactions:5000,labels:1000,transactionLabels:50000,monthlyBudgets:10000,savingsGoals:1000,plannedPayments:5000,recurringReminders:5000,transactionTemplates:5000,foreignOpeningAccounts:1000,foreignTransferRecords:1000,
+const caps={accounts:1000,categories:1000,transactions:5000,labels:1000,transactionLabels:50000,monthlyBudgets:10000,savingsGoals:1000,plannedPayments:5000,recurringReminders:5000,transactionTemplates:5000,savedHistoryFilters:10,categoryRules:10,foreignOpeningAccounts:1000,foreignTransferRecords:1000,
   debts:100,repayments:1000,holdings:100,valuations:1000,statements:120,credits:1000} as const;
 const count=(max:number)=>z.number().int().min(0).max(max);
 const inventory=z.strictObject({
   workspace:z.literal(1),accounts:count(caps.accounts),categories:count(caps.categories),transactions:count(caps.transactions),
   labels:count(caps.labels),transactionLabels:count(caps.transactionLabels),monthlyBudgets:count(caps.monthlyBudgets),savingsGoals:count(caps.savingsGoals),plannedPayments:count(caps.plannedPayments),
-  recurringReminders:count(caps.recurringReminders),transactionTemplates:count(caps.transactionTemplates),
+  recurringReminders:count(caps.recurringReminders),transactionTemplates:count(caps.transactionTemplates),savedHistoryFilters:count(caps.savedHistoryFilters),categoryRules:count(caps.categoryRules),
   foreignOpeningAccounts:count(caps.foreignOpeningAccounts),foreignTransferRecords:count(caps.foreignTransferRecords),
   debts:count(caps.debts),repayments:count(caps.repayments),holdings:count(caps.holdings),valuations:count(caps.valuations),
   statements:count(caps.statements),credits:count(caps.credits),
   // These existing personal-data tables are NOT in v2/v3 or this candidate.
   // A complete candidate cannot be produced if any is nonempty or unmeasured.
-  savedHistoryFilters:z.literal(0),categoryRules:z.literal(0),
   reportingExclusionEvents:z.literal(0),expenseCategorySplits:z.literal(0),expenseCategoryAllocations:z.literal(0),expenseCategorySplitEvents:z.literal(0),
 });
 const rows=z.strictObject({accounts:z.array(account).max(caps.accounts),categories:z.array(category).max(caps.categories),transactions:z.array(transaction).max(caps.transactions),
   labels:z.array(label).max(caps.labels),transactionLabels:z.array(transactionLabel).max(caps.transactionLabels),
   monthlyBudgets:z.array(monthlyBudget).max(caps.monthlyBudgets),savingsGoals:z.array(savingsGoal).max(caps.savingsGoals),plannedPayments:z.array(plannedPayment).max(caps.plannedPayments),
   recurringReminders:z.array(recurringReminder).max(caps.recurringReminders),transactionTemplates:z.array(transactionTemplate).max(caps.transactionTemplates),
+  savedHistoryFilters:z.array(savedHistoryFilter).max(caps.savedHistoryFilters),categoryRules:z.array(categoryRule).max(caps.categoryRules),
   foreignOpeningAccounts:z.array(foreignAccount).max(caps.foreignOpeningAccounts),foreignTransferRecords:z.array(foreignTransfer).max(caps.foreignTransferRecords),
   debts:z.array(debt).max(caps.debts),repayments:z.array(repayment).max(caps.repayments),holdings:z.array(holding).max(caps.holdings),
   valuations:z.array(valuation).max(caps.valuations),statements:z.array(statement).max(caps.statements),credits:z.array(credit).max(caps.credits)});
@@ -111,6 +119,12 @@ export function buildCombinedFinancialCandidate(rawOwner:unknown,rawInput:unknow
   for(const budget of r.monthlyBudgets)if(categories.get(budget.categoryId)?.kind!==budget.categoryKind)fail();
   // Stored reference versions may legitimately be stale after account/category edits.
   for(const template of r.transactionTemplates)if(!accounts.has(template.accountId)||categories.get(template.categoryId)?.kind!==template.kind)fail();
+  for(const saved of r.savedHistoryFilters){
+    const f=saved.filters;
+    if((f.accountId&&!accounts.has(f.accountId.toLowerCase()))||(f.categoryId&&!categories.has(f.categoryId.toLowerCase())))fail();
+  }
+  if(new Set(r.savedHistoryFilters.map(f=>f.name.toLowerCase())).size!==r.savedHistoryFilters.length)fail();
+  for(const rule of r.categoryRules)if(categories.get(rule.categoryId)?.kind!==rule.kind)fail();
   for(const tx of r.transactions){
     if(!accounts.has(tx.accountId))fail();
     const amount=BigInt(tx.amountMinor);
@@ -156,6 +170,7 @@ export function buildCombinedFinancialCandidate(rawOwner:unknown,rawInput:unknow
       labels:order(r.labels).map(withoutScope),transactionLabels:[...r.transactionLabels].sort((a,b)=>a.transactionId.localeCompare(b.transactionId)||a.labelId.localeCompare(b.labelId)).map(withoutScope)},
     planning:{currencyCode:'INR' as const,minorDigits:2 as const,monthlyBudgets:[...r.monthlyBudgets].sort((a,b)=>a.month.localeCompare(b.month)||a.categoryId.localeCompare(b.categoryId)).map(withoutScope),
       savingsGoals:order(r.savingsGoals).map(withoutScope),plannedPayments:order(r.plannedPayments).map(withoutScope),recurringReminders:order(r.recurringReminders).map(withoutScope),transactionTemplates:order(r.transactionTemplates).map(withoutScope)},
+    preferences:{savedHistoryFilters:order(r.savedHistoryFilters).map(withoutScope),categoryRules:order(r.categoryRules).map(withoutScope)},
     foreignOpeningAccounts:order(r.foreignOpeningAccounts).map(withoutScope),foreignTransferRecords:order(r.foreignTransferRecords).map(withoutScope),foreignAccountProjections:foreignProjections,
     manualDebt:{currencyCode:'INR' as const,minorDigits:2 as const,debts:order(r.debts).map(withoutScope),repayments:order(r.repayments).map(withoutScope),projections:debtProjections},
     manualInvestment:{currencyCode:'INR' as const,minorDigits:2 as const,holdings:order(r.holdings).map(withoutScope),valuations:order(r.valuations).map(withoutScope),projection:investmentProjection},
