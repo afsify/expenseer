@@ -20,7 +20,7 @@ import type { PoolClient } from 'pg';
 
 test('combined financial inventory uses one independent disposable read-only workspace snapshot',async()=>{
   assert.equal(process.env.CI,'true');assert.equal(process.env.GITHUB_ACTIONS,'true');assert.equal(process.env.GITHUB_REF_TYPE,'branch');
-  assert.equal(process.env.GITHUB_REF,'refs/heads/m4-combined-financial-v4-inventory-qualification');
+  assert.equal(process.env.GITHUB_REF,'refs/heads/m4-combined-financial-v4-labels-qualification');
   assert.equal(process.env.EXPENSEER_CI_M4_COMBINED_INVENTORY,'1');
   const url=localDatabaseUrl(process.env.TEST_DATABASE_URL,'expenseer_test'),target=new URL(url);
   assert.equal(target.hostname,'127.0.0.1');assert.equal(target.port,'55432');assert.equal(target.username,'expenseer_test');assert.match(target.password,/^[A-F0-9]{48}$/);
@@ -133,22 +133,36 @@ test('combined financial inventory uses one independent disposable read-only wor
     for(const key of ['accounts','transactions','foreignOpeningAccounts','foreignTransferRecords','debts','repayments','holdings','valuations','statements','credits'])assert.equal(emptyDoc.inventory[key],0);
     assert.equal(debt.inventory.foreignOpeningAccounts,0);assert.equal(investment.inventory.debts,0);assert.equal(cardDoc.inventory.holdings,0);assert.equal(foreign.inventory.statements,0);
     assert.ok(!JSON.stringify(docs).includes(ledgerOwner.userId));
-    // Establish the REPEATABLE READ snapshot before another connection commits
-    // omitted-domain data. A second read in the same transaction must preserve
-    // the old independent counts, while a fresh snapshot must refuse the file.
-    const labelId=randomUUID();
+    // Independently scoped labels and composite links remain invisible within
+    // the snapshot taken before their commit, but appear in a fresh read.
+    const labelId=randomUUID(),anotherLabelId=randomUUID(),foreignLabelId=randomUUID();
+    await pool.query('INSERT INTO public.labels(workspace_id,id,name) VALUES($1,$2,$3)',[denied.workspaceId,foreignLabelId,'Fictional foreign label']);
+    await assert.rejects(pool.query('INSERT INTO public.transaction_labels(workspace_id,transaction_id,label_id) VALUES($1,$2,$3)',[ledgerOwner.workspaceId,spent.id,foreignLabelId]),{code:'23503'});
+    await assert.rejects(pool.query('INSERT INTO public.transaction_labels(workspace_id,transaction_id,label_id) VALUES($1,$2,$3)',[denied.workspaceId,spent.id,foreignLabelId]),{code:'23503'});
     await inTransaction(pool,async client=>{
       const initial=await probeCombinedInventoryInSnapshot(client,ledgerOwner);assert.equal(initial.labels,0);assert.equal(initial.transactionLabels,0);assert.equal(initial.monthlyBudgets,0);
       await inTransaction(pool,async writer=>{
         await writer.query('INSERT INTO public.labels(workspace_id,id,name) VALUES($1,$2,$3)',[ledgerOwner.workspaceId,labelId,'Fictional label']);
         await writer.query('INSERT INTO public.transaction_labels(workspace_id,transaction_id,label_id) VALUES($1,$2,$3)',[ledgerOwner.workspaceId,spent.id,labelId]);
-        await writer.query("INSERT INTO public.monthly_budgets(workspace_id,category_id,month,limit_paise) VALUES($1,$2,'2026-08',1000)",[ledgerOwner.workspaceId,category.id]);
+        await writer.query('INSERT INTO public.labels(workspace_id,id,name) VALUES($1,$2,$3)',[ledgerOwner.workspaceId,anotherLabelId,'Fictional second label']);
+        await writer.query('INSERT INTO public.transaction_labels(workspace_id,transaction_id,label_id) VALUES($1,$2,$3),($1,$4,$5)',[ledgerOwner.workspaceId,spent.id,anotherLabelId,tx.id,labelId]);
       });
       const pinned=JSON.parse(await readCombinedCandidateInSnapshot(client,ledgerOwner));
-      assert.deepEqual(pinned.inventory,initial);assert.equal(pinned.inventory.labels,0);
+      assert.deepEqual(pinned.inventory,initial);assert.deepEqual(pinned.inrLedger.labels,[]);assert.deepEqual(pinned.inrLedger.transactionLabels,[]);
     },true);
     const changed=await inTransaction(pool,c=>probeCombinedInventoryInSnapshot(c,ledgerOwner),true);
-    assert.equal(changed.labels,1);assert.equal(changed.transactionLabels,1);assert.equal(changed.monthlyBudgets,1);
+    assert.equal(changed.labels,2);assert.equal(changed.transactionLabels,3);assert.equal(changed.monthlyBudgets,0);
+    const labeled=JSON.parse(await readCombinedCandidate(pool,ledgerOwner));assert.deepEqual(labeled.inventory,changed);
+    assert.deepEqual(labeled.inrLedger.labels,[{id:labelId,name:'Fictional label'},{id:anotherLabelId,name:'Fictional second label'}].sort((a,b)=>a.id.localeCompare(b.id)));
+    assert.deepEqual(labeled.inrLedger.transactionLabels,[{transactionId:spent.id,labelId},{transactionId:spent.id,labelId:anotherLabelId},{transactionId:tx.id,labelId}].sort((a,b)=>a.transactionId.localeCompare(b.transactionId)||a.labelId.localeCompare(b.labelId)));
+    assert.deepEqual(labeled.inrLedger.accounts,ledger.inrLedger.accounts);assert.deepEqual(labeled.inrLedger.transactions,ledger.inrLedger.transactions);
+    // Remaining omitted data must still be refused in a fresh snapshot.
+    await inTransaction(pool,async client=>{
+      const initial=await probeCombinedInventoryInSnapshot(client,ledgerOwner);assert.deepEqual(initial,changed);
+      await pool.query("INSERT INTO public.monthly_budgets(workspace_id,category_id,month,limit_paise) VALUES($1,$2,'2026-08',1000)",[ledgerOwner.workspaceId,category.id]);
+      const pinned=JSON.parse(await readCombinedCandidateInSnapshot(client,ledgerOwner));assert.deepEqual(pinned.inventory,initial);
+      assert.deepEqual(pinned.inrLedger.transactionLabels,labeled.inrLedger.transactionLabels);
+    },true);
     await assert.rejects(readCombinedCandidate(pool,ledgerOwner),{code:'combined_candidate_unavailable'});
     const unrelated=await inTransaction(pool,c=>probeCombinedInventoryInSnapshot(c,empty),true);
     assert.equal(unrelated.labels,0);assert.equal(unrelated.transactionLabels,0);assert.equal(unrelated.monthlyBudgets,0);

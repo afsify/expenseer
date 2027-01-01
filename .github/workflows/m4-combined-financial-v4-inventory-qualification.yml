@@ -3,12 +3,12 @@ name: Expenseer M4 combined financial v4 inventory candidate
 on:
   push:
     branches:
-      - m4-combined-financial-v4-inventory-qualification
+      - m4-combined-financial-v4-labels-qualification
 permissions:
   contents: read
 jobs:
   synthetic:
-    if: github.ref_type == 'branch' && github.ref_name == 'm4-combined-financial-v4-inventory-qualification'
+    if: github.ref_type == 'branch' && github.ref_name == 'm4-combined-financial-v4-labels-qualification'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -28,8 +28,8 @@ jobs:
 
 
 
-          printf '%s  %s\n' '64fd7e3f3b9192ef4be594bd1918667a32fa3edb2ebe273157f785fbfa4faf07' server/m4/combined-financial-inventory-fixture.ts | sha256sum --check --status
-          printf '%s  %s\n' '2898f4fd6a5c67cb7beee00bd3ac343695a56998ff8e8c28e3bb4fc1ca885e3f' tests/m4-combined-financial-inventory-postgres.test.ts | sha256sum --check --status
+          printf '%s  %s\n' 'a15e316d8d205191219b16ce098a69d65f9ec1dd7b7af6554302532e0de18275' server/m4/combined-financial-inventory-fixture.ts | sha256sum --check --status
+          printf '%s  %s\n' '09c8d28a83f4ce82818bb0858990594acdf67d047c3ab8645a33e99584ff9dae' tests/m4-combined-financial-inventory-postgres.test.ts | sha256sum --check --status
           test "$(git hash-object server/m4/currency-export-guard.ts)" = a42908e607e9c19fa0b33a2be04de13bcf4a21b7
           test "$(git hash-object server/m4/personal-currency-export.ts)" = 53cb0228440d99483f4eed1e5a391d4b1fd1bc72
           test "$(git hash-object server/m4/foreign-currency-transfers.ts)" = 410d51883611854590318bff743efdb13789f80b
@@ -39,8 +39,8 @@ jobs:
           test "$(git hash-object server/m4/manual-investment-fixture.sql)" = 5854bb307bf0dd1b49ffef27c27f992a678edea7
           test "$(git hash-object server/m4/release/013_foreign_currency_accounts.up.sql)" = 66d4fcb23b817b8b0514c5e14842e7810f1ac837
           test "$(git hash-object server/m4/release/014_foreign_currency_transfers.up.sql)" = 0372e4d7b925017e982d9fadd179140c21a5b2f7
-          test "$(git hash-object shared/m4/combined-financial-candidate.ts)" = 409ba9db47652e6e91f404095e397a503153f2a8
-          test "$(git hash-object tests/m4-combined-financial-candidate.test.ts)" = 226d6a66c24a76eab0bdec2a694491571bc1a1e2
+          test "$(git hash-object shared/m4/combined-financial-candidate.ts)" = df0adcc572a66ba9b6447735396cc230c7496275
+          test "$(git hash-object tests/m4-combined-financial-candidate.test.ts)" = 5e1c52cdbff592bf2b4d937ae18fbc62d157b7a7
           test "$(git hash-object server/db.ts)" = 17a8c649d48d4a8de3f0de0e02e8e6e305618e3d
           test "$(git hash-object server/start.ts)" = ea90a00ec6a1d7e5fb8712e247e1a5aebcee1ab8
           test "$(git hash-object server/config.ts)" = 687f24c4558545e649bc28fea1ff4818ce1e352d
@@ -156,12 +156,12 @@ jobs:
           if ! TEST_DATABASE_URL="postgres://expenseer_test:$test_db@127.0.0.1:55432/expenseer_test" EXPENSEER_CI_M4_COMBINED_INVENTORY=1 node --experimental-test-isolation=none --test tests/m4-combined-financial-inventory-postgres.test.ts >"$work/m4.log" 2>&1; then
             grep -E '^# (tests|pass|fail|cancelled|skipped) [0-9]+$|^not ok [0-9]+ - combined financial inventory uses' "$work/m4.log" || true
             grep -E '^([[:space:]]*#[[:space:]]*)?M4_INVENTORY_DIAGNOSTIC fixture=[0-5] phase=read kind=(Error|TypeError|RangeError|ZodError|HttpError|DatabaseError|AssertionError|unknown) code=(combined_candidate_unavailable|not_found|42P01|42703|42P02|42P08|42804|42883|42601|22P02|22007|22008|22003|25006|42501|57014|25P02|08006|23503|23514|40001|40P01|unknown)$' "$work/m4.log" || true
-            grep -E '^([[:space:]]*#[[:space:]]*)?M4_INVENTORY_QUERY stage=(identity|schema|ledger_view|migration_names|owner|account_permit|pair_permit|capture_time|count_(workspace|accounts|categories|transactions|foreignOpeningAccounts|foreignTransferRecords|debts|repayments|holdings|valuations|statements|credits|labels|transactionLabels|monthlyBudgets|savingsGoals|plannedPayments|recurringReminders|transactionTemplates|savedHistoryFilters|categoryRules|reportingExclusionEvents|expenseCategorySplits|expenseCategoryAllocations|expenseCategorySplitEvents)|projection_(accounts|categories|transactions|foreignOpeningAccounts|foreignTransferRecords|debts|repayments|holdings|valuations|statements|credits)) phase=failure code=(42703|unknown)$' "$work/m4.log" || true
+            grep -E '^([[:space:]]*#[[:space:]]*)?M4_INVENTORY_QUERY stage=(identity|schema|ledger_view|migration_names|owner|account_permit|pair_permit|capture_time|count_(workspace|accounts|categories|transactions|foreignOpeningAccounts|foreignTransferRecords|debts|repayments|holdings|valuations|statements|credits|labels|transactionLabels|monthlyBudgets|savingsGoals|plannedPayments|recurringReminders|transactionTemplates|savedHistoryFilters|categoryRules|reportingExclusionEvents|expenseCategorySplits|expenseCategoryAllocations|expenseCategorySplitEvents)|projection_(accounts|categories|transactions|labels|transactionLabels|foreignOpeningAccounts|foreignTransferRecords|debts|repayments|holdings|valuations|statements|credits)) phase=failure code=(42703|unknown)$' "$work/m4.log" || true
             grep -oE 'tests/m4-combined-financial-inventory-postgres\.test\.ts:[0-9]+:[0-9]+' "$work/m4.log" | head -n 5 || true
             exit 1
           fi
           for count in 'tests 1' 'pass 1' 'fail 0' 'cancelled 0' 'skipped 0'; do grep -Fxq "# $count" "$work/m4.log"; done
-          printf '%s\n' 'PASS disposable combined inventory: actual scoped table counts, complete declared candidate, one read-only repeatable snapshot, fresh omitted-data refusal, unchanged legacy and standalone writer guards'
+          printf '%s\n' 'PASS disposable combined inventory: actual scoped table counts, complete declared candidate, one read-only repeatable snapshot, actual label/link snapshot and remaining omitted-data refusal, unchanged legacy and standalone writer guards'
       - name: Remove runner PostgreSQL build and installation
         if: always()
         shell: bash

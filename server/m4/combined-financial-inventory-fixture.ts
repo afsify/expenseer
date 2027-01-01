@@ -7,7 +7,7 @@ import { HttpError,missing } from '../error.ts';
 
 const scopeInput=z.strictObject({workspaceId:z.uuid().transform(v=>v.toLowerCase()),userId:z.uuid().transform(v=>v.toLowerCase())});
 type Scope=z.infer<typeof scopeInput>;
-const cap={accounts:1000,categories:1000,transactions:5000,foreignOpeningAccounts:1000,foreignTransferRecords:1000,
+const cap={accounts:1000,categories:1000,transactions:5000,labels:1000,transactionLabels:50000,foreignOpeningAccounts:1000,foreignTransferRecords:1000,
   debts:100,repayments:1000,holdings:100,valuations:1000,statements:120,credits:1000} as const;
 const tables={
   accounts:'public.accounts',categories:'public.categories',transactions:'public.transactions',
@@ -40,6 +40,8 @@ const selections={
   transactions:`SELECT ${ws},id,kind,currency AS "currencyCode",2 AS "minorDigits",account_id AS "accountId",destination_id AS "destinationId",category_id AS "categoryId",
     amount_paise::text AS "amountMinor",${stamp('occurred_at')} AS "occurredAt",${stamp('voided_at')} AS "voidedAt",notes,version,${stamp('created_at')} AS "createdAt"
     FROM public.transactions WHERE workspace_id=$1 ORDER BY id LIMIT $3`,
+  labels:`SELECT ${ws},id,name FROM public.labels WHERE workspace_id=$1 ORDER BY id LIMIT $3`,
+  transactionLabels:`SELECT ${ws},transaction_id AS "transactionId",label_id AS "labelId" FROM public.transaction_labels WHERE workspace_id=$1 ORDER BY transaction_id,label_id LIMIT $3`,
   foreignOpeningAccounts:`SELECT ${owned},id,name,kind,currency_code AS "currencyCode",minor_digits AS "minorDigits",opening_minor::text AS "openingMinor",
     version,${stamp('archived_at')} AS "archivedAt",${stamp('created_at')} AS "createdAt"
     FROM public.foreign_currency_accounts WHERE workspace_id=$1 AND owner_user_id=$2 ORDER BY id LIMIT $3`,
@@ -64,7 +66,7 @@ const selections={
 function unavailable():never{throw new HttpError(422,'combined_candidate_unavailable','A complete declared synthetic financial record candidate is unavailable.');}
 function requireProcess(){
   if(process.env.CI!=='true'||process.env.GITHUB_ACTIONS!=='true'||process.env.GITHUB_REF_TYPE!=='branch'
-    ||process.env.GITHUB_REF!=='refs/heads/m4-combined-financial-v4-inventory-qualification'||process.env.EXPENSEER_CI_M4_COMBINED_INVENTORY!=='1'
+    ||process.env.GITHUB_REF!=='refs/heads/m4-combined-financial-v4-labels-qualification'||process.env.EXPENSEER_CI_M4_COMBINED_INVENTORY!=='1'
     ||process.env.DATABASE_URL!==undefined||process.platform!=='linux'||process.getuid?.()===0)throw new Error('Disposable combined inventory qualification required.');
 }
 type QueryStage='identity'|'schema'|'ledger_view'|'migration_names'|'owner'|'account_permit'|'pair_permit'|'capture_time'

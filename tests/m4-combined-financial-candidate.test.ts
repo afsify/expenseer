@@ -15,6 +15,8 @@ const earned={...baseTx,id:id(30),kind:'income',accountId:cash.id,destinationId:
 const transfer={...baseTx,id:id(31),kind:'transfer',accountId:cash.id,destinationId:card.id,categoryId:null,amountMinor:'1000'};
 const spent={...baseTx,id:id(32),kind:'expense',accountId:card.id,destinationId:null,categoryId:category.id,amountMinor:'200'};
 const voided={...spent,id:id(33),amountMinor:'900',voidedAt:capturedAt,version:2};
+const labelOne={...owner,id:id(34),name:'=Fictional label'},labelTwo={...owner,id:id(35),name:'Fictional other label'};
+const linkOne={...owner,transactionId:spent.id,labelId:labelOne.id},linkTwo={...owner,transactionId:spent.id,labelId:labelTwo.id},linkThree={...owner,transactionId:voided.id,labelId:labelOne.id};
 const foreignBase={...owner,kind:'cash',version:1,archivedAt:null,createdAt};
 const usd={...foreignBase,id:id(40),name:'Fictional USD',currencyCode:'USD',minorDigits:2,openingMinor:'10000'};
 const jpy={...foreignBase,id:id(41),name:'Fictional JPY',currencyCode:'JPY',minorDigits:0,openingMinor:'0'};
@@ -29,10 +31,10 @@ const statement={...owner,id:id(70),accountId:card.id,periodStart:'2026-01-01',p
   billedAmountPaise:'10003',billedPrincipalPaise:'9002',minimumDueAtIssuePaise:'1001'};
 const otherStatement={...statement,id:id(71),periodStart:'2026-02-01',periodEnd:'2026-02-28',dueDate:'2026-03-10',billedPrincipalPaise:null,minimumDueAtIssuePaise:null};
 const credit={...owner,id:id(72),accountId:card.id,statementId:statement.id,creditedDate:'2026-02-01',amountCreditedPaise:'4001'};
-const rows={accounts:[card,cash],categories:[income,category],transactions:[voided,spent,transfer,earned],foreignOpeningAccounts:[jpy,usd],foreignTransferRecords:[pair],
+const rows={accounts:[card,cash],categories:[income,category],transactions:[voided,spent,transfer,earned],labels:[labelTwo,labelOne],transactionLabels:[linkThree,linkTwo,linkOne],foreignOpeningAccounts:[jpy,usd],foreignTransferRecords:[pair],
   debts:[debt],repayments:[repayment],holdings:[otherHolding,holding],valuations:[valuation],statements:[otherStatement,statement],credits:[credit]};
 const inventory={workspace:1,accounts:2,categories:2,transactions:4,foreignOpeningAccounts:2,foreignTransferRecords:1,debts:1,repayments:1,holdings:2,valuations:1,statements:2,credits:1,
-  labels:0,transactionLabels:0,monthlyBudgets:0,savingsGoals:0,plannedPayments:0,recurringReminders:0,transactionTemplates:0,savedHistoryFilters:0,categoryRules:0,
+  labels:2,transactionLabels:3,monthlyBudgets:0,savingsGoals:0,plannedPayments:0,recurringReminders:0,transactionTemplates:0,savedHistoryFilters:0,categoryRules:0,
   reportingExclusionEvents:0,expenseCategorySplits:0,expenseCategoryAllocations:0,expenseCategorySplitEvents:0};
 const input={scope:owner,workspace:{...owner,name:'Fictional workspace',currencyCode:'INR',locale:'en-IN',timeZone:'Asia/Kolkata',createdAt,showArchivedAccounts:true},
   capturedAt,manualAsOf:'2026-03-01',syntheticOnly:true,sameSnapshotConfirmed:true,inventoryMeasured:true,inventory,rows};
@@ -47,6 +49,8 @@ test('exact candidate namespaces preserve supplied records, immutable metadata, 
   assert.ok(!body.includes(owner.userId)&&!body.includes(owner.workspaceId));
   assert.deepEqual(d.inrLedger.accounts.map((a:{id:string;balanceMinor:string})=>[a.id,a.balanceMinor]),[[cash.id,'9500'],[card.id,'-4200']]);
   assert.equal(d.inrLedger.accounts[0].createdAt,createdAt);assert.equal(d.inrLedger.categories.length,2);assert.ok(d.inrLedger.categories.every((c:Record<string,unknown>)=>!Object.hasOwn(c,'createdAt')));assert.equal(d.inrLedger.transactions.length,4);
+  assert.deepEqual(d.inrLedger.labels,[{id:labelOne.id,name:labelOne.name},{id:labelTwo.id,name:labelTwo.name}]);
+  assert.deepEqual(d.inrLedger.transactionLabels,[{transactionId:spent.id,labelId:labelOne.id},{transactionId:spent.id,labelId:labelTwo.id},{transactionId:voided.id,labelId:labelOne.id}]);
   assert.equal(d.inrLedger.transactions[3].voidedAt,capturedAt);assert.equal(d.inrLedger.transactions[3].version,2);assert.equal(d.inrLedger.transactions[0].notes,earned.notes);
   assert.equal(d.foreignTransferRecords[0].rateTargetMajorPerSourceMajor,'150.5');assert.equal(d.foreignTransferRecords[0].recordedAt,capturedAt);
   assert.deepEqual(d.foreignAccountProjections.map((p:{currencyCode:string;projectedMinor:string})=>[p.currencyCode,p.projectedMinor]),[['USD','9875'],['JPY','188']]);
@@ -97,6 +101,15 @@ test('rejects inconsistent INR ledger links, signed projections, FX rate, precis
   assert.throws(()=>build({rows:{...rows,transactions:[{...earned,amountMinor:'9000000000000001'},transfer,spent,voided]}}));
 });
 
+test('label composite links preserve voided history and reject orphan refs, duplicate pairs and fabricated metadata',()=>{
+  for(const patch of [{transactionId:id(99)},{labelId:id(99)}])
+    assert.throws(()=>build({rows:{...rows,transactionLabels:[{...linkOne,...patch},linkTwo,linkThree]}}));
+  assert.throws(()=>build({rows:{...rows,transactionLabels:[linkOne,linkOne,linkThree]}}));
+  assert.throws(()=>build({rows:{...rows,labels:[{...labelOne,createdAt},labelTwo]}}));
+  assert.throws(()=>build({rows:{...rows,transactionLabels:[{...linkOne,version:1},linkTwo,linkThree]}}));
+  assert.throws(()=>build({rows:{...rows,labels:[{...labelOne,name:' '},labelTwo]}}));
+});
+
 test('rejects invalid dates, orphan manual records, overpayment, card overlap and non-card references',()=>{
   assert.throws(()=>build({manualAsOf:'2026-03-02'}));assert.throws(()=>build({capturedAt:'2026-02-30T00:00:00.000Z'}));
   assert.throws(()=>build({rows:{...rows,repayments:[{...repayment,debtId:id(99)}]}}));
@@ -112,7 +125,7 @@ test('rejects invalid dates, orphan manual records, overpayment, card overlap an
 });
 
 test('all empty included domains still require explicit inventories; deterministic sorting and immutable inputs',()=>{
-  const empty={accounts:[],categories:[],transactions:[],foreignOpeningAccounts:[],foreignTransferRecords:[],debts:[],repayments:[],holdings:[],valuations:[],statements:[],credits:[]};
+  const empty={accounts:[],categories:[],transactions:[],labels:[],transactionLabels:[],foreignOpeningAccounts:[],foreignTransferRecords:[],debts:[],repayments:[],holdings:[],valuations:[],statements:[],credits:[]};
   const zero={...inventory,...Object.fromEntries(Object.keys(empty).map(k=>[k,0]))};
   const d=doc({rows:empty,inventory:zero});assert.deepEqual(d.inrLedger.accounts,[]);assert.deepEqual(d.foreignAccountProjections,[]);assert.deepEqual(d.manualDebt.projections,[]);
   assert.deepEqual(d.manualInvestment.holdings,[]);assert.deepEqual(d.manualCard.projections,[]);assert.equal(d.completePersonalExport,false);
