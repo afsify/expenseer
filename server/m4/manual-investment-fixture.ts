@@ -5,7 +5,7 @@ import { MAX_MANUAL_HOLDINGS, MAX_MANUAL_VALUATIONS, summarizeManualInvestments 
 import { inTransaction } from '../db.ts';
 import { check, conflict, HttpError, missing } from '../error.ts';
 import type { Scope } from '../model.ts';
-import { requireNoManualDebtFixture, requireNoForeignCurrencyRecords } from './currency-export-guard.ts';
+import { requireNoManualDebtFixture, requireNoForeignCurrencyRecords, requireNoManualCardFixture } from './currency-export-guard.ts';
 
 const id=z.uuid().transform(value=>value.toLowerCase());
 const date=z.string().length(10).refine(value=>validLedgerDate(value+'T00:00:00Z'));
@@ -23,8 +23,9 @@ const valuationFields='id,holding_id AS "holdingId",valuation_date::text AS date
 function unavailable():never{throw new HttpError(422,'investment_fixture_unavailable','A complete manual investment fixture snapshot is unavailable.');}
 function requireProcess(){
   if(process.env.CI!=='true'||process.env.GITHUB_ACTIONS!=='true'||process.env.GITHUB_REF_TYPE!=='branch'
-    ||!['refs/heads/m4-manual-investment-storage-qualification','refs/heads/m4-manual-investment-api-qualification','refs/heads/m4-manual-investment-ui-qualification'].includes(process.env.GITHUB_REF??'')
+    ||!['refs/heads/m4-manual-investment-storage-qualification','refs/heads/m4-manual-investment-api-qualification','refs/heads/m4-manual-investment-ui-qualification','refs/heads/m4-manual-card-statement-storage-qualification'].includes(process.env.GITHUB_REF??'')
     ||process.env.EXPENSEER_CI_M4_INVESTMENT_FIXTURE!=='1'
+    ||(process.env.GITHUB_REF==='refs/heads/m4-manual-card-statement-storage-qualification'&&process.env.EXPENSEER_CI_M4_CARD_FIXTURE!=='1')
     ||process.platform!=='linux'||process.getuid?.()===0)throw new Error('Manual investment fixture unavailable.');
 }
 async function requireDatabase(client:PoolClient){
@@ -42,6 +43,7 @@ function project(scope:Scope,holdings:Holding[],valuations:Valuation[],asOf:stri
 }
 async function snapshot(client:PoolClient,scope:Scope){
   await requireNoManualDebtFixture(client,scope.workspaceId);
+  await requireNoManualCardFixture(client,scope.workspaceId);
   await requireNoForeignCurrencyRecords(client,scope.workspaceId);
   const holdings=(await client.query<Holding>(`SELECT ${holdingFields} FROM expenseer_investment_fixture.holdings
     WHERE workspace_id=$1 AND owner_user_id=$2 ORDER BY id LIMIT $3`,[scope.workspaceId,scope.userId,MAX_MANUAL_HOLDINGS+1])).rows;
@@ -91,8 +93,9 @@ export function manualInvestmentFixture(pool:Pool){
       try{return await scoped(raw,true,async(client,scope)=>{
         try{
           await requireNoManualDebtFixture(client,scope.workspaceId);
+          await requireNoManualCardFixture(client,scope.workspaceId);
           await requireNoForeignCurrencyRecords(client,scope.workspaceId);
-        }catch(error){if(error instanceof HttpError&&['debt_export_required','currency_export_required'].includes(error.code))
+        }catch(error){if(error instanceof HttpError&&['debt_export_required','currency_export_required','card_export_required'].includes(error.code))
           return {available:false,hasRecords:false,legacyUnavailable:true};throw error;}
         const {rows}=await client.query<{records:boolean}>(`SELECT EXISTS(SELECT 1 FROM expenseer_investment_fixture.holdings WHERE workspace_id=$1)
           OR EXISTS(SELECT 1 FROM expenseer_investment_fixture.valuations WHERE workspace_id=$1) AS records`,[scope.workspaceId]);

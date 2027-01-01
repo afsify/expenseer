@@ -5,7 +5,7 @@ import { summarizeManualDebt } from '../../shared/m4/manual-debt.ts';
 import { inTransaction } from '../db.ts';
 import { check, conflict, HttpError, missing } from '../error.ts';
 import type { Scope } from '../model.ts';
-import { requireNoManualInvestmentFixture, requireNoForeignCurrencyRecords } from './currency-export-guard.ts';
+import { requireNoManualInvestmentFixture, requireNoForeignCurrencyRecords, requireNoManualCardFixture } from './currency-export-guard.ts';
 
 const id=z.uuid().transform(value=>value.toLowerCase());
 const date=z.string().length(10).refine(value=>validLedgerDate(value+'T00:00:00Z'));
@@ -23,9 +23,10 @@ const maxDebts=100,maxRepayments=1000,maxBytes=2*1024*1024;
 function unavailable():never {throw new HttpError(422,'debt_fixture_unavailable','A complete manual debt fixture snapshot is unavailable.');}
 function requireProcess(){
   if(process.env.CI!=='true'||process.env.GITHUB_ACTIONS!=='true'||process.env.GITHUB_REF_TYPE!=='branch'
-    ||!['refs/heads/m4-manual-debt-storage-qualification','refs/heads/m4-manual-debt-api-qualification','refs/heads/m4-manual-debt-ui-qualification','refs/heads/m4-manual-investment-storage-qualification'].includes(process.env.GITHUB_REF??'')
+    ||!['refs/heads/m4-manual-debt-storage-qualification','refs/heads/m4-manual-debt-api-qualification','refs/heads/m4-manual-debt-ui-qualification','refs/heads/m4-manual-investment-storage-qualification','refs/heads/m4-manual-card-statement-storage-qualification'].includes(process.env.GITHUB_REF??'')
     ||process.env.EXPENSEER_CI_M4_DEBT_FIXTURE!=='1'
     ||(process.env.GITHUB_REF==='refs/heads/m4-manual-investment-storage-qualification'&&process.env.EXPENSEER_CI_M4_INVESTMENT_FIXTURE!=='1')
+    ||(process.env.GITHUB_REF==='refs/heads/m4-manual-card-statement-storage-qualification'&&process.env.EXPENSEER_CI_M4_CARD_FIXTURE!=='1')
     ||process.platform!=='linux'||process.getuid?.()===0) throw new Error('Manual debt fixture unavailable.');
 }
 async function requireDatabase(client:PoolClient){
@@ -37,6 +38,7 @@ async function requireDatabase(client:PoolClient){
 }
 async function snapshot(client:PoolClient,scope:Scope){
   await requireNoManualInvestmentFixture(client,scope.workspaceId);
+  await requireNoManualCardFixture(client,scope.workspaceId);
   await requireNoForeignCurrencyRecords(client,scope.workspaceId);
   const debts=(await client.query<Debt>(`SELECT ${debtFields} FROM expenseer_debt_fixture.debts
     WHERE workspace_id=$1 AND owner_user_id=$2 ORDER BY id LIMIT $3`,[scope.workspaceId,scope.userId,maxDebts+1])).rows;

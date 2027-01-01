@@ -17,6 +17,7 @@ export async function foreignCurrencyTableExists(client: PoolClient): Promise<bo
 export async function requireLegacyCurrencyExport(client: PoolClient, workspaceId: string): Promise<void> {
   await requireNoManualDebtFixture(client, workspaceId);
   await requireNoManualInvestmentFixture(client, workspaceId);
+  await requireNoManualCardFixture(client, workspaceId);
   await requireNoForeignCurrencyRecords(client, workspaceId);
 }
 
@@ -61,4 +62,19 @@ export async function requireNoManualInvestmentFixture(client:PoolClient,workspa
     OR EXISTS(SELECT 1 FROM expenseer_investment_fixture.valuations WHERE workspace_id=$1) AS present`,[workspaceId]);
   if(present.rows.length!==1||present.rows[0].present!==false)
     throw new HttpError(422,'investment_export_required','This workspace contains manual investment fixture records. No complete personal export is available.');
+}
+
+/** Disposable card-statement records are not in legacy or currency-aware
+ * personal exports. A missing half-schema or inaccessible query fails closed. */
+export async function requireNoManualCardFixture(client:PoolClient,workspaceId:string):Promise<void>{
+  const {rows}=await client.query<{statements:boolean;credits:boolean}>(`SELECT
+    pg_catalog.to_regclass('expenseer_card_fixture.statements') IS NOT NULL AS statements,
+    pg_catalog.to_regclass('expenseer_card_fixture.credits') IS NOT NULL AS credits`);
+  if(rows.length!==1||typeof rows[0].statements!=='boolean'||typeof rows[0].credits!=='boolean'||rows[0].statements!==rows[0].credits)
+    throw new HttpError(422,'export_snapshot_unavailable','A complete personal export is unavailable.');
+  if(!rows[0].statements)return;
+  const present=await client.query<{present:boolean}>(`SELECT EXISTS(SELECT 1 FROM expenseer_card_fixture.statements WHERE workspace_id=$1)
+    OR EXISTS(SELECT 1 FROM expenseer_card_fixture.credits WHERE workspace_id=$1) AS present`,[workspaceId]);
+  if(present.rows.length!==1||present.rows[0].present!==false)
+    throw new HttpError(422,'card_export_required','This workspace contains manual card statement fixture records. No complete personal export is available.');
 }

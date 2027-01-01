@@ -73,6 +73,9 @@ function fixture(envelope: unknown, own = true) {
       if (sql.includes("pg_catalog.to_regclass('expenseer_investment_fixture.holdings')")) {
         events.push('investment-schema'); return { rows: [{ holdings: false, valuations: false }] };
       }
+      if (sql.includes("pg_catalog.to_regclass('expenseer_card_fixture.statements')")) {
+        events.push('card-schema'); return { rows: [{ statements: false, credits: false }] };
+      }
       if (sql.includes("pg_catalog.to_regclass('public.foreign_currency_accounts')")) {
         events.push('currency-schema'); return { rows: [{ present: false }] };
       }
@@ -87,14 +90,14 @@ const begin = 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY';
 test('owner-scoped read-only snapshot; empty workbook, foreign and incomplete results fail closed', async () => {
   const good = fixture(empty);
   assert.deepEqual(Object.values(inspect(await readPersonalXlsx(good.pool, scope))).map(rows => rows.length), [1, 1, 1]);
-  assert.deepEqual(good.events, [begin, 'owner', 'debt-schema', 'investment-schema', 'currency-schema', 'snapshot', 'COMMIT', 'release']);
+  assert.deepEqual(good.events, [begin, 'owner', 'debt-schema', 'investment-schema', 'card-schema', 'currency-schema', 'snapshot', 'COMMIT', 'release']);
   const foreign = fixture(empty, false);
   await assert.rejects(() => readPersonalXlsx(foreign.pool, scope), { status: 404, code: 'not_found' });
   assert.deepEqual(foreign.events, [begin, 'owner', 'ROLLBACK', 'release']);
   for (const envelope of [{ ...empty, workspaceId: id(9) }, { ...empty, transactions: Array(5001).fill(transaction) }]) {
     const invalid = fixture(envelope);
     await assert.rejects(() => readPersonalXlsx(invalid.pool, scope), { status: 422, code: 'xlsx_snapshot_unavailable' });
-    assert.deepEqual(invalid.events, [begin, 'owner', 'debt-schema', 'investment-schema', 'currency-schema', 'snapshot', 'ROLLBACK', 'release']);
+    assert.deepEqual(invalid.events, [begin, 'owner', 'debt-schema', 'investment-schema', 'card-schema', 'currency-schema', 'snapshot', 'ROLLBACK', 'release']);
   }
   assert.throws(() => formatPersonalXlsx({ ...snapshot, transactions: Array(5001).fill(transaction) }), { status: 422 });
 });
