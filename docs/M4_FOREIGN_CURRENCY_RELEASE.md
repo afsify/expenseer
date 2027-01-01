@@ -284,3 +284,28 @@ replay; ordinary and hosted restart denial of an over-bound change; v2-only
 foreign owner bound; INR-only owner unchanged; and recovery after removal
 of a synthetic capacity fixture. This is not production readiness or a
 global storage quota for all application data.
+
+## Disposable whole-database backup/restore rehearsal
+
+This is a separate CI qualification, not a user-visible JSON importer,
+database backup endpoint or production runbook. The isolated branch builds
+the pinned PostgreSQL 17.12 tools, creates a fresh dedicated source DB and an
+independent empty restore DB on the same private loopback cluster, owned by
+the same non-superuser synthetic role. Only the disposable source is dumped
+(custom archive, all schemas/data, ACLs preserved), and pg_restore performs a
+single-transaction restore into the verified empty target. The file stays in
+private runner scratch space and is deleted; no backup is published or
+uploaded. This does not qualify a migration to different roles or managed
+database grants, nor authorize production backup/restore.
+
+The synthetic qualification compares complete exact v3 JSON and separate
+projections, v2-only export, INR balance, ordinary CSV/XLSX, migration
+checksums, actual owner permits, idempotency rows/replays, foreign-key/check
+constraints, immutable trigger definitions and effective ACLs. It verifies
+same-key opening/pair/legacy-command replay, cross-owner and no-permit
+denials, legacy export fail-closed, restored FK and immutable update/delete/
+truncate rejection. Ordinary and hosted application startup must still
+suppress FX capabilities and routes on the restored data. Live production
+migration/grants, managed restore and capacity operating policy remain
+separate prerequisites. No actual payments, live data or credentials are
+used.
