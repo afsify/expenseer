@@ -73,7 +73,8 @@ test('real currency account API requires explicit readiness, authenticated owner
         const code=cause instanceof Error && 'code' in cause?cause.code:undefined;
         const known=['ECONNRESET','ECONNREFUSED','EPIPE','UND_ERR_SOCKET','UND_ERR_CONNECT_TIMEOUT'];
         const safe=typeof code==='string'&&known.includes(code)?code:'unknown';
-        throw new Error('M4_HTTP_TRANSPORT phase='+phase+' cause='+safe);
+        console.error('M4_HTTP_TRANSPORT phase='+phase+' cause='+safe);
+        throw error;
       }
       return {status:response.status,headers:response.headers,raw,
         json:response.headers.get('content-type')?.startsWith('application/json')?JSON.parse(raw):undefined};

@@ -36,7 +36,7 @@ jobs:
           printf '%s  %s\n' 'c5957e6ffa3c53fc0bce02d9a16dc81250800355290e337d2657b37324500e62' server/app.ts | sha256sum --check --status
           printf '%s  %s\n' 'de7dc51b001864ac483936d6644bfb2def825c0f6b366802931d5c7d29aca0f6' server/m4/foreign-currency-accounts.ts | sha256sum --check --status
           printf '%s  %s\n' '20faf41a4d073e80447816d51c3cff42bce9bc75f1b8e192f81524415ff45829' server/m4/personal-currency-export.ts | sha256sum --check --status
-          printf '%s  %s\n' '465a9acd14148b6a051aed6b24e51dfe2cdf6d96bd1c6bb9a75b44341213fff6' tests/m4-real-currency-api-postgres.test.ts | sha256sum --check --status
+          printf '%s  %s\n' 'f40c173c70314044702cc3173077f4529e96ad2a76b22432b7e53e6557c96b7c' tests/m4-real-currency-api-postgres.test.ts | sha256sum --check --status
           test "$(git hash-object server/start.ts)" = ea90a00ec6a1d7e5fb8712e247e1a5aebcee1ab8
           test "$(git hash-object server/config.ts)" = 687f24c4558545e649bc28fea1ff4818ce1e352d
           npm ci --ignore-scripts --no-audit --no-fund
