@@ -13,6 +13,8 @@ const amount=z.string().max(17).refine(value=>{try{return !value.startsWith('-')
 const scopeInput=z.strictObject({workspaceId:id,userId:id});
 const statementInput=z.strictObject({id,accountId:id,periodStart:date,periodEnd:date,dueDate:date,billedAmount:amount,billedPrincipal:amount.nullable(),minimumDueAtIssue:amount.nullable()});
 const creditInput=z.strictObject({id,accountId:id,statementId:id,creditedDate:date,amountCredited:amount});
+export const manualCardStatementBody=statementInput.omit({id:true}).extend({confirm:z.literal(true)});
+export const manualCardCreditBody=creditInput.omit({id:true}).extend({confirm:z.literal(true)});
 type Statement={id:string;accountId:string;periodStart:string;periodEnd:string;dueDate:string;billedAmountPaise:string;billedPrincipalPaise:string|null;minimumDueAtIssuePaise:string|null};
 type Credit={id:string;accountId:string;statementId:string;creditedDate:string;amountCreditedPaise:string};
 const statementFields='id,account_id AS "accountId",period_start::text AS "periodStart",period_end::text AS "periodEnd",due_date::text AS "dueDate",billed_paise::text AS "billedAmountPaise",billed_principal_paise::text AS "billedPrincipalPaise",minimum_due_paise::text AS "minimumDueAtIssuePaise"';
@@ -20,7 +22,8 @@ const creditFields='id,account_id AS "accountId",statement_id AS "statementId",c
 function unavailable():never{throw new HttpError(422,'card_fixture_unavailable','A complete manual card statement fixture snapshot is unavailable.');}
 function requireProcess(){
   if(process.env.CI!=='true'||process.env.GITHUB_ACTIONS!=='true'||process.env.GITHUB_REF_TYPE!=='branch'
-    ||process.env.GITHUB_REF!=='refs/heads/m4-manual-card-statement-storage-qualification'
+    ||!['refs/heads/m4-manual-card-statement-storage-qualification','refs/heads/m4-manual-card-statement-api-qualification'].includes(process.env.GITHUB_REF??'')
+    ||(process.env.GITHUB_REF==='refs/heads/m4-manual-card-statement-api-qualification'&&process.env.EXPENSEER_CI_M4_CARD_API!=='1')
     ||process.env.EXPENSEER_CI_M4_CARD_FIXTURE!=='1'||process.platform!=='linux'||process.getuid?.()===0)throw new Error('Manual card fixture unavailable.');
 }
 async function requireDatabase(client:PoolClient){
@@ -86,6 +89,20 @@ export function manualCardFixture(pool:Pool){
   }
 
   return {
+    async status(raw:Scope){
+      try{return await scoped(raw,true,async(client,scope)=>{
+        try{
+          await requireNoManualDebtFixture(client,scope.workspaceId);
+          await requireNoManualInvestmentFixture(client,scope.workspaceId);
+          await requireNoForeignCurrencyRecords(client,scope.workspaceId);
+        }catch(error){if(error instanceof HttpError&&['debt_export_required','investment_export_required','currency_export_required'].includes(error.code))
+          return {available:false,hasRecords:false,legacyUnavailable:true};throw error;}
+        const {rows}=await client.query<{records:boolean}>(`SELECT EXISTS(SELECT 1 FROM expenseer_card_fixture.statements WHERE workspace_id=$1)
+          OR EXISTS(SELECT 1 FROM expenseer_card_fixture.credits WHERE workspace_id=$1) AS records`,[scope.workspaceId]);
+        if(rows.length!==1||typeof rows[0].records!=='boolean')unavailable();
+        return {available:true,hasRecords:rows[0].records,legacyUnavailable:rows[0].records};
+      });}catch(error){if(error instanceof HttpError&&error.status===404)return null;throw error;}
+    },
     overview(raw:Scope){return scoped(raw,true,async(client,scope)=>(await snapshot(client,scope)).document);},
     create(raw:Scope,input:unknown){
       const item=check(statementInput,input);
