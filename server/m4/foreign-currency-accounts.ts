@@ -7,6 +7,8 @@ import { inTransaction } from '../db.ts';
 import { check, conflict, HttpError, missing } from '../error.ts';
 import type { Scope } from '../model.ts';
 import { identifier } from '../validation.ts';
+import { foreignCurrencyTableExists } from './currency-export-guard.ts';
+import { requireCompleteCurrencySnapshot } from './personal-currency-export.ts';
 
 const currencyCodes = ['AED', 'EUR', 'GBP', 'JPY', 'KWD', 'USD'] as const;
 type CurrencyCode = typeof currencyCodes[number];
@@ -22,6 +24,7 @@ const accountInput = z.strictObject({
   currencyCode: z.enum(currencyCodes),
   openingAmount: z.string().max(22),
 });
+export const foreignCurrencyAccountBody = accountInput.omit({ id: true });
 const quoteInput = z.strictObject({
   sourceId: identifier.transform(value => value.toLowerCase()), targetId: identifier.transform(value => value.toLowerCase()),
   sourceAmount: z.string().max(22), rateTargetMajorPerSourceMajor: z.string().max(22),
@@ -37,9 +40,9 @@ function output(row: AccountRow) {
 }
 
 /**
- * Prospective release-path storage. No current app or startup imports this service.
+ * Prospective release-path storage, available only to the gated HTTP rehearsal.
  * This option is deliberately default-off; the prospective personal-currency-v2
- * export has no application route and no production permit provisioner exists.
+ * export has only a gated rehearsal route and no production permit provisioner exists.
  * Callers must supply authenticated server-derived owner scope.
  */
 export function foreignCurrencyAccounts(pool: Pool, release: Readonly<{ enabled?: boolean; exportContract?: string }> = {}) {
@@ -50,6 +53,7 @@ export function foreignCurrencyAccounts(pool: Pool, release: Readonly<{ enabled?
     const scope = check(scopeInput, raw);
     return inTransaction(pool, async client => {
       if (!readOnly) await client.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
+      if (!await foreignCurrencyTableExists(client)) missing('Foreign currency account');
       // No user-controlled release authorization; verified Free workspace owner, not operational admin.
       const { rows } = await client.query(`SELECT 1 FROM public.memberships m
         JOIN public.users u ON u.id=m.user_id AND u.verified_at IS NOT NULL
@@ -73,6 +77,10 @@ export function foreignCurrencyAccounts(pool: Pool, release: Readonly<{ enabled?
     create(raw: Scope, input: unknown) {
       return scoped(raw, false, async (client, scope) => {
         const item = check(accountInput, input);
+        // Same lock as ordinary authenticated ledger/CSV mutation commands, then
+        // the existing currency creation lock. No route admission based on an
+        // export generated outside the transaction.
+        await client.query("SELECT pg_advisory_xact_lock(hashtextextended('expenseer:workspace-mutation:v1:' || ($1::uuid)::text, 0))", [scope.workspaceId]);
         await client.query("SELECT pg_advisory_xact_lock(hashtextextended('expenseer:foreign-currency-account:v1:' || ($1::uuid)::text, 0))", [scope.workspaceId]);
         const { rows: [unit] } = await client.query<{ minorDigits: QuoteMinorDigits }>(
           'SELECT minor_digits AS "minorDigits" FROM public.foreign_currency_units WHERE code=$1 FOR SHARE', [item.currencyCode]);
@@ -98,6 +106,9 @@ export function foreignCurrencyAccounts(pool: Pool, release: Readonly<{ enabled?
           (workspace_id,owner_user_id,id,name,kind,currency_code,minor_digits,opening_minor)
           VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING ${fields}`,
         [...ids, item.name, item.kind, item.currencyCode, unit.minorDigits, openingMinor]);
+        // Validate full scoped snapshot including this candidate, before commit.
+        // Any unavailable export aborts the insert, not merely the HTTP response.
+        await requireCompleteCurrencySnapshot(client, scope);
         return output(row);
       });
     },

@@ -42,16 +42,18 @@ import { expenseCategorySplitService } from './m3/expense-category-split-service
 import { expenseSplitStorageInput } from './m3/expense-category-split-storage.ts';
 import { foreignAccountDrafts, foreignAccountDraftBody } from './m4/foreign-account-drafts.ts';
 import { foreignTransferDrafts, foreignTransferDraftBody } from './m4/foreign-transfer-drafts.ts';
+import { foreignCurrencyAccounts, foreignCurrencyAccountBody } from './m4/foreign-currency-accounts.ts';
+import { personalCurrencyExportContract, personalCurrencyExportMime, readPersonalCurrencyJson } from './m4/personal-currency-export.ts';
 
 type Options = { pool: Pool; origin: string; localTest: boolean; staticDirectory?: string; hostedIngressToken?: string;
   enableCsvImport?: boolean; enableCategoryReports?: boolean; enableReconciliation?: boolean; enablePersonalCsv?: boolean;
-  enableLabels?: boolean; enableBudgets?: boolean; enableGoals?: boolean; enablePlannedPayments?: boolean; enableRecurringReminders?: boolean; enableTransactionTemplates?: boolean; enableExpenseForecast?: boolean; enableSavedHistoryFilters?: boolean; enableCategoryRules?: boolean; enableBulkExpenseCategory?: boolean; enableReportingExclusions?: boolean; expenseSplitFixture?: 'synthetic-only'; foreignAccountDraftFixture?: 'synthetic-only'; foreignTransferDraftFixture?: 'synthetic-only' };
+  enableLabels?: boolean; enableBudgets?: boolean; enableGoals?: boolean; enablePlannedPayments?: boolean; enableRecurringReminders?: boolean; enableTransactionTemplates?: boolean; enableExpenseForecast?: boolean; enableSavedHistoryFilters?: boolean; enableCategoryRules?: boolean; enableBulkExpenseCategory?: boolean; enableReportingExclusions?: boolean; expenseSplitFixture?: 'synthetic-only'; foreignAccountDraftFixture?: 'synthetic-only'; foreignTransferDraftFixture?: 'synthetic-only'; realCurrencyReleaseFixture?: 'synthetic-only' };
 type State = { session?: Session; token?: string; scope?: Scope };
 type Res = Response<unknown, State>;
 const unsafe = (method: string) => !['GET', 'HEAD', 'OPTIONS'].includes(method);
 export function createApp({ pool, origin, localTest, staticDirectory, hostedIngressToken,
   enableCsvImport = false, enableCategoryReports = false, enableReconciliation = false, enablePersonalCsv = false,
-  enableLabels = false, enableBudgets = false, enableGoals = false, enablePlannedPayments = false, enableRecurringReminders = false, enableTransactionTemplates = false, enableExpenseForecast = false, enableSavedHistoryFilters = false, enableCategoryRules = false, enableBulkExpenseCategory = false, enableReportingExclusions = false, expenseSplitFixture, foreignAccountDraftFixture, foreignTransferDraftFixture }: Options) {
+  enableLabels = false, enableBudgets = false, enableGoals = false, enablePlannedPayments = false, enableRecurringReminders = false, enableTransactionTemplates = false, enableExpenseForecast = false, enableSavedHistoryFilters = false, enableCategoryRules = false, enableBulkExpenseCategory = false, enableReportingExclusions = false, expenseSplitFixture, foreignAccountDraftFixture, foreignTransferDraftFixture, realCurrencyReleaseFixture }: Options) {
   const app = express();
   const api = express.Router();
   const auth = express.Router();
@@ -68,6 +70,16 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
   const m4Transfers = m4Drafts && foreignTransferDraftFixture === 'synthetic-only'
     && process.env.GITHUB_REF === 'refs/heads/m4-foreign-transfer-ui-qualification'
     && process.env.EXPENSEER_CI_M4_FOREIGN_TRANSFER_UI === '1' ? foreignTransferDrafts(pool) : null;
+  // No normal startup/configuration caller. Actual ISO-code model and export
+  // can be reached only by the explicit disposable CI rehearsal.
+  const m4Release = !hosted && localTest === true && realCurrencyReleaseFixture === 'synthetic-only'
+    && origin === 'http://127.0.0.1:4173'
+    && process.env.CI === 'true' && process.env.GITHUB_ACTIONS === 'true'
+    && process.env.GITHUB_REF_TYPE === 'branch'
+    && process.env.GITHUB_REF === 'refs/heads/m4-real-currency-api-qualification'
+    && process.env.EXPENSEER_CI_M4_REAL_CURRENCY_API === '1'
+    ? { enabled: true, exportContract: personalCurrencyExportContract } : null;
+  const realAccounts = m4Release ? foreignCurrencyAccounts(pool, m4Release) : null;
   const forecastEnabled = !hosted && localTest && enableExpenseForecast && enablePlannedPayments && enableRecurringReminders;
   const cookieOptions = { httpOnly: true, sameSite: 'strict' as const, path: '/api/v1', secure: hosted };
   const apiRate = fixedWindow(300, 60_000);
@@ -256,6 +268,41 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
   function command<T>(req: Request, res: Res, operation: string, payload: unknown, execute: (client: PoolClient) => Promise<T>) {
     const key = check(schema.identifier, req.get('Idempotency-Key'));
     return runCommand(pool, { scope: scope(res), operation, key, payload }, execute);
+  }
+
+  if (m4Release && realAccounts) {
+    const requireRealCurrencyRequest = async (req: Request, res: Res) => {
+      if (req.socket.remoteAddress !== '127.0.0.1') throw new HttpError(404, 'not_found', 'This API route is unavailable.');
+      if (Object.keys(req.query).length) throw new HttpError(400, 'invalid_input', 'No currency account or export filters are supported.');
+      // Do not let a mistakenly supplied pool expose real user data in this
+      // rehearsal: require the disposable role/database/loopback and test owner.
+      const identity = await pool.query(`SELECT 1 FROM public.users u JOIN pg_catalog.pg_roles r ON r.rolname=current_user
+        WHERE u.id=$1 AND right(u.email,13)='@example.test'
+        AND current_database()='expenseer_test' AND current_user='expenseer_test'
+        AND current_user=session_user AND inet_server_addr()=inet '127.0.0.1' AND inet_server_port()=55432
+        AND NOT r.rolsuper AND NOT r.rolbypassrls AND NOT r.rolcreatedb AND NOT r.rolcreaterole`, [scope(res).userId]);
+      if (identity.rowCount !== 1) throw new HttpError(404, 'not_found', 'This API route is unavailable.');
+    };
+    privateApi.get('/foreign-accounts', async (req, res: Res) => {
+      await requireRealCurrencyRequest(req, res);
+      res.json({ items: await realAccounts.list(scope(res)), openingAccountsOnly: true });
+    });
+    privateApi.get('/foreign-accounts/:id', async (req, res: Res) => {
+      await requireRealCurrencyRequest(req, res);
+      res.json(await realAccounts.read(scope(res), id(req)));
+    });
+    privateApi.post('/foreign-accounts', async (req, res: Res) => {
+      await requireRealCurrencyRequest(req, res);
+      const input = check(foreignCurrencyAccountBody, req.body);
+      const key = check(schema.identifier, req.get('Idempotency-Key'));
+      res.status(201).json(await realAccounts.create(scope(res), { ...input, id: key }));
+    });
+    privateApi.get('/exports/personal-currency-v2.json', async (req, res: Res) => {
+      await requireRealCurrencyRequest(req, res);
+      const body = await readPersonalCurrencyJson(pool, scope(res), m4Release);
+      res.set({ 'Content-Type': personalCurrencyExportMime,
+        'Content-Disposition': 'attachment; filename="expenseer-personal-currency-v2.json"' }).send(body);
+    });
   }
 
   if (m4Drafts) {
