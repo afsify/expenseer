@@ -1280,6 +1280,140 @@ try {
   assert.equal(cloned.detail.categoryId,fixture.source.categoryId);
   assert.equal(cloned.detail.notes,fixture.source.notes);
   assert.deepEqual(cloned.state,{version:2,editable:true,allocations:fixture.expectedAllocations});
+  current='M3 read-only category split panel and fictional historical state';
+  const historical=await evaluate(async accountId=>{
+   const me=await (await fetch('/api/v1/auth/me')).json();
+   async function write(path,method,data,status){
+    const response=await fetch('/api/v1'+path,{method,headers:{'Content-Type':'application/json',
+     'X-CSRF-Token':me.csrfToken,'Idempotency-Key':crypto.randomUUID()},body:JSON.stringify(data)});
+    if(response.status!==status) throw new Error('Unexpected historical panel fixture write status');
+    return response.json();
+   }
+   const a=await write('/categories','POST',{name:'Fictional panel history A',kind:'expense'},201);
+   const b=await write('/categories','POST',{name:'Fictional panel history B',kind:'expense'},201);
+   const note='Fictional category split historical panel';
+   const source=await write('/transactions','POST',{kind:'expense',accountId,categoryId:a.id,
+    amount:'4.09',occurredAt:'2026-06-17T08:15:00Z',notes:note},201);
+   const path='/transactions/'+source.id;
+   const allocations=[{categoryId:a.id,amountPaise:'203'},{categoryId:b.id,amountPaise:'206'}]
+    .sort((a,b)=>a.categoryId.localeCompare(b.categoryId));
+   const split=await write(path+'/expense-category-split','PUT',{version:source.version,allocations},200);
+   await write('/categories/'+b.id,'PATCH',{version:b.version,archived:true},200);
+   const voided=await write(path+'/void','POST',{version:split.version,confirm:true},200);
+   return {id:source.id,note,version:voided.version,allocations};
+  },fixture.source.accountId);
+  assert.equal(historical.version,3);
+  await evaluate(path=>{
+   const upstream=window.fetch.bind(window);
+   window.splitPanelRequests=[];
+   window.splitPanelMode='normal';
+   window.fetch=async(resource,options)=>{
+    const method=options?.method??'GET';
+    if(typeof resource==='string'&&/\/expense-category-split$/.test(resource)){
+     window.splitPanelRequests.push({path:resource,method});
+     const response=await upstream(resource,options);
+     if(resource===path&&method==='GET'&&response.status===200&&window.splitPanelMode!=='normal'){
+      const body=await response.clone().json();
+      if(window.splitPanelMode==='stale') return Response.json({...body,version:body.version+1});
+      if(window.splitPanelMode==='invalid-total') return Response.json({...body,allocations:body.allocations.map((row,i)=>
+       i===0?{...row,amountPaise:(BigInt(row.amountPaise)+1n).toString()}:row)});
+      if(window.splitPanelMode==='missing-label') return Response.json({...body,allocations:body.allocations.map((row,i)=>
+       i===0?{...row,categoryId:'ffffffff-ffff-4fff-8fff-ffffffffffff'}:row)});
+      if(window.splitPanelMode==='denied') return Response.json({error:{code:'not_found',
+       message:'This API route is unavailable.'}},{status:404});
+     }
+     return response;
+    }
+    return upstream(resource,options);
+   };
+  },'/api/v1/transactions/'+sourceId+'/expense-category-split');
+  const panelSelector='dialog[open] section[aria-label="Category split"]';
+  async function panelOpen(note,includeVoided=false,exactId){
+   await fill('input[name=search]',note);
+   if(includeVoided&&!await evaluate(()=>document.querySelector('input[name=includeVoided]').checked)) await click('input[name=includeVoided]');
+   await button('Apply filters');
+   if(exactId){
+    const place=await evaluate(async (note,id,voided)=>{
+     const query=new URLSearchParams({search:note});
+     if(voided) query.set('includeVoided','true');
+     const response=await fetch('/api/v1/transactions?'+query);
+     if(response.status!==200) throw new Error('Unexpected panel history response');
+     const items=(await response.json()).items;
+     return {index:items.findIndex(row=>row.id===id),count:items.length};
+    },note,exactId,includeVoided);
+    assert.ok(place.index>=0);
+    await check((place,note)=>{
+     const rows=document.querySelectorAll('.history-results .ledger-row');
+     return rows.length===place.count&&rows[place.index]?.getClientRects().length
+      &&rows[place.index].innerText.includes(note);
+    },'visible exact panel source row',place,note);
+    await evaluate(index=>document.querySelectorAll('.history-results .ledger-row')[index].click(),place.index);
+   } else await button(note,'.history-results .ledger-row');
+   await check(()=>document.querySelector('dialog[open] .detail-value')?.getClientRects().length,'visible panel transaction detail');
+  }
+  async function panelClose(){
+   await click('dialog [aria-label="Close dialog"]');
+   await noDialog();
+  }
+  function panelRows(selector){
+   const panel=document.querySelector(selector);
+   if(!panel?.getClientRects().length) return null;
+   return [...panel.querySelectorAll('.detail-pair')].map(row=>[row.querySelector('dt').innerText.trim(),
+    row.querySelector('dd').innerText.trim()]).sort((a,b)=>a[0].localeCompare(b[0]));
+  }
+  async function panelExpected(version,editable,rows){
+   await check((selector,metadata,count)=>{
+    const panel=document.querySelector(selector);
+    return panel?.getClientRects().length&&panel.innerText.includes(metadata)
+     &&panel.innerText.includes('Read-only preview')
+     &&panel.querySelectorAll('.detail-pair').length===count;
+   },'visible category split preview and exact revision',panelSelector,
+   'Version '+version+' · '+(editable?'Eligible for editing':'Read only (voided expense)'),rows.length);
+   assert.deepEqual(await evaluate(panelRows,panelSelector),rows);
+   assert.deepEqual(await evaluate(selector=>[...document.querySelectorAll(selector+' button')].map(b=>b.innerText.trim()),panelSelector),[]);
+  }
+  await panelOpen(fixture.source.notes,false,sourceId);
+  await panelExpected(2,true,[['Fictional split clone category A','₹1.03'],['Fictional split clone category B','₹1.00']]);
+  await panelClose();
+  assert.ok((await evaluate(()=>window.splitPanelRequests)).some(r=>r.path==='/api/v1/transactions/'+sourceId+'/expense-category-split'&&r.method==='GET'));
+
+  current='M3 category split panel stale and denied response fail closed';
+  for(const [mode,expected,buttonText] of [
+   ['stale','This transaction changed. Refresh its details to view the current split.','Refresh transaction details'],
+   ['invalid-total','The category split could not be verified. Please reload it.','Try again'],
+   ['missing-label','The category split could not be verified. Please reload it.','Try again'],
+   ['denied','This API route is unavailable.','Try again'],
+  ]){
+   await evaluate(value=>{window.splitPanelMode=value;},mode);
+   await panelOpen(fixture.source.notes,false,sourceId);
+   await check((selector,message)=>document.querySelector(selector+' [role="alert"]')?.innerText.includes(message),
+    'visible panel failure without category allocations',panelSelector,expected);
+   assert.deepEqual(await evaluate(panelRows,panelSelector),[]);
+   assert.equal(await evaluate(selector=>document.querySelector(selector).innerText.includes('No category split'),panelSelector),false);
+   assert.equal(await evaluate(selector=>document.querySelector(selector).innerText.includes('Fictional split clone category A'),panelSelector),false);
+   await evaluate(()=>{window.splitPanelMode='normal';});
+   await button(buttonText,panelSelector+' button');
+   await panelExpected(2,true,[['Fictional split clone category A','₹1.03'],['Fictional split clone category B','₹1.00']]);
+   await panelClose();
+  }
+  pass('category split preview hides stale, unverified-label and denied replies and explicitly recovers');
+
+  current='M3 category split panel no split, income and archived voided display';
+  await panelOpen('Browser expense');
+  await check(selector=>document.querySelector(selector)?.innerText.includes('No category split'),'visible unallocated fictional expense',panelSelector);
+  assert.deepEqual(await evaluate(panelRows,panelSelector),[]);
+  await panelClose();
+  const beforeIncome=await evaluate(()=>window.splitPanelRequests.length);
+  await panelOpen('Browser income');
+  assert.equal(await evaluate(selector=>document.querySelector(selector)===null,panelSelector),true);
+  assert.equal(await evaluate(()=>window.splitPanelRequests.length),beforeIncome);
+  await panelClose();
+  await panelOpen(historical.note,true,historical.id);
+  await panelExpected(historical.version,false,[['Fictional panel history A','₹2.03'],['Fictional panel history B (Archived)','₹2.06']]);
+  await panelClose();
+  assert.ok((await evaluate(()=>window.splitPanelRequests)).some(r=>r.path==='/api/v1/transactions/'+historical.id+'/expense-category-split'&&r.method==='GET'));
+  assert.ok((await evaluate(()=>window.splitPanelRequests)).every(r=>r.method==='GET'));
+  pass('read-only panel shows exact category labels and paise, no split, no income request, archived voided state and no mutations');
   await storage();
   await signOut();
   pass('split amount conflict is deterministic; committed lost response retries exact key and copies allocations exactly once');
@@ -1304,6 +1438,7 @@ try {
   await check(()=>[...document.querySelectorAll('.history-results .state')]
    .some(node=>node.getClientRects().length&&node.innerText.includes('No matching transactions')),
    'visible empty history for foreign split clone source');
+  assert.equal(await evaluate(()=>document.querySelector('[aria-label="Category split"]')===null),true);
   await storage();
   await signOut();
   pass('second fictional owner cannot read, clone or find the first owner source or copy');
@@ -1384,6 +1519,24 @@ try {
   }
   await click('dialog [aria-label="Close dialog"]');
   await noDialog();
+  current='ordinary expense detail has no split panel or request';
+  await evaluate(()=>{
+   const upstream=window.fetch.bind(window);
+   window.ordinarySplitPanelRequests=0;
+   window.fetch=(resource,options)=>{
+    if(typeof resource==='string'&&/\/expense-category-split$/.test(resource)) window.ordinarySplitPanelRequests++;
+    return upstream(resource,options);
+   };
+  });
+  await fill('input[name=search]','Browser expense');
+  await button('Apply filters');
+  await button('Browser expense','.history-results .ledger-row');
+  await check(()=>document.querySelector('dialog[open] .detail-value')?.getClientRects().length,'ordinary expense detail visible');
+  assert.equal(await evaluate(()=>document.querySelector('dialog[open] section[aria-label="Category split"]')===null),true);
+  assert.equal(await evaluate(()=>window.ordinarySplitPanelRequests),0);
+  await click('dialog [aria-label="Close dialog"]');
+  await noDialog();
+  pass('ordinary expense has no split preview or GET');
   await storage();
   await signOut();
   pass('app restart preserved ledger, archived account and preference');

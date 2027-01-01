@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { CategorySuggestion } from './m3/CategorySuggestion.tsx';
 import { ReportingExclusion } from './m2/ReportingExclusion.tsx';
+import { ExpenseSplitPanel } from './m3/ExpenseSplitPanel.tsx';
 import type { FormEvent, ReactNode } from 'react';
 import { accountKinds, transactionKinds } from '../shared/contracts.ts';
 import type { Account, Category, Identity, Transaction, TransactionInput, TransactionKind } from '../shared/contracts.ts';
@@ -178,6 +179,8 @@ export function PostingDetail({ id, submit, busy, close, revision, labels, onClo
       <dt>Notes</dt><dd>{item.notes || '—'}</dd><dt>Status</dt><dd>{item.voidedAt ? 'Voided' : 'Active'}</dd>
     </dl>
     {labels}
+    {item.syntheticCloneSource === true && item.kind === 'expense' &&
+      <ExpenseSplitPanel key={id} item={item} revision={revision} refreshDetail={result.retry} />}
     {reportingCsrf && onReportingChanged && !item.voidedAt && item.kind === 'expense' &&
       <ReportingExclusion key={id} id={id} csrf={reportingCsrf} revision={revision}
         changed={() => { result.retry(); onReportingChanged(); }} />}
