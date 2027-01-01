@@ -28,7 +28,7 @@ const precision={AED:2,EUR:2,GBP:2,JPY:0,KWD:3,USD:2} as const;
 const workspace=scope.extend({name:z.string().min(1).max(80),currencyCode:z.literal('INR'),locale:z.literal('en-IN'),timeZone:z.literal('Asia/Kolkata'),createdAt:timestamp,showArchivedAccounts:z.boolean()});
 const account=scope.extend({id,name,kind:z.enum(accountKinds),currencyCode:z.literal('INR'),minorDigits:z.literal(2),
   openingMinor:signed,balanceMinor:integer.max(21),archivedAt:timestamp.nullable(),version,createdAt:timestamp});
-const category=scope.extend({id,name,kind:z.enum(directions),archivedAt:timestamp.nullable(),version,createdAt:timestamp});
+const category=scope.extend({id,name,kind:z.enum(directions),archivedAt:timestamp.nullable(),version});
 const transaction=scope.extend({id,kind:z.enum(transactionKinds),currencyCode:z.literal('INR'),minorDigits:z.literal(2),
   accountId:id,destinationId:id.nullable(),categoryId:id.nullable(),amountMinor:positive,occurredAt:timestamp,voidedAt:timestamp.nullable(),
   notes:z.string().max(500).refine(v=>!v.includes('\0')),version,createdAt:timestamp});

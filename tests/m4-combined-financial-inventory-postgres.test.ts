@@ -122,6 +122,7 @@ test('combined financial inventory uses one independent disposable read-only wor
     for(const d of docs){assert.equal(d.releaseReady,false);assert.equal(d.completePersonalExport,false);assert.equal(d.completeForDeclaredInputInventory,true);assert.equal(d.actualNetWorthAvailable,false);assert.equal(d.mixedCurrencyTotalAvailable,false);
       for(const key of ['labels','transactionLabels','monthlyBudgets','savingsGoals','plannedPayments','recurringReminders','transactionTemplates','savedHistoryFilters','categoryRules','reportingExclusionEvents','expenseCategorySplits','expenseCategoryAllocations','expenseCategorySplitEvents'])assert.equal(d.inventory[key],0);
     }
+    assert.ok(ledger.inrLedger.categories.length>0);assert.ok(ledger.inrLedger.categories.every((c:Record<string,unknown>)=>!Object.hasOwn(c,'createdAt')));
     assert.equal(ledger.inventory.transactions,2);assert.equal(ledger.inrLedger.accounts.find((a:{id:string})=>a.id===cash.id).balanceMinor,'8999');
     assert.equal(ledger.inrLedger.accounts.find((a:{id:string})=>a.id===card.id).balanceMinor,'-4199');
     assert.equal(debt.inventory.debts,1);assert.equal(debt.inventory.repayments,1);assert.equal(debt.manualDebt.projections[0].remainingPrincipalPaise,'8002');

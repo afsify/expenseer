@@ -8,7 +8,7 @@ const createdAt='2026-01-01T00:00:00.000Z',occurredAt='2026-02-01T00:00:00.000Z'
 const baseAccount={...owner,currencyCode:'INR',minorDigits:2,version:1,archivedAt:null,createdAt};
 const cash={...baseAccount,id:id(10),name:'Fictional cash',kind:'cash',openingMinor:'10000',balanceMinor:'9500'};
 const card={...baseAccount,id:id(11),name:'Fictional card',kind:'credit_card',openingMinor:'-5000',balanceMinor:'-4200'};
-const category={...owner,id:id(20),name:'Fictional expense',kind:'expense',archivedAt:null,version:1,createdAt};
+const category={...owner,id:id(20),name:'Fictional expense',kind:'expense',archivedAt:null,version:1};
 const income={...category,id:id(21),name:'Fictional income',kind:'income'};
 const baseTx={...owner,currencyCode:'INR',minorDigits:2,occurredAt,createdAt,voidedAt:null,notes:'=Fictional formula-looking note',version:1};
 const earned={...baseTx,id:id(30),kind:'income',accountId:cash.id,destinationId:null,categoryId:income.id,amountMinor:'500'};
@@ -46,7 +46,7 @@ test('exact candidate namespaces preserve supplied records, immutable metadata, 
   assert.deepEqual(d.inventory,inventory);assert.equal(d.workspace.name,input.workspace.name);assert.equal(d.workspace.showArchivedAccounts,true);
   assert.ok(!body.includes(owner.userId)&&!body.includes(owner.workspaceId));
   assert.deepEqual(d.inrLedger.accounts.map((a:{id:string;balanceMinor:string})=>[a.id,a.balanceMinor]),[[cash.id,'9500'],[card.id,'-4200']]);
-  assert.equal(d.inrLedger.accounts[0].createdAt,createdAt);assert.equal(d.inrLedger.categories.length,2);assert.equal(d.inrLedger.transactions.length,4);
+  assert.equal(d.inrLedger.accounts[0].createdAt,createdAt);assert.equal(d.inrLedger.categories.length,2);assert.ok(d.inrLedger.categories.every((c:Record<string,unknown>)=>!Object.hasOwn(c,'createdAt')));assert.equal(d.inrLedger.transactions.length,4);
   assert.equal(d.inrLedger.transactions[3].voidedAt,capturedAt);assert.equal(d.inrLedger.transactions[3].version,2);assert.equal(d.inrLedger.transactions[0].notes,earned.notes);
   assert.equal(d.foreignTransferRecords[0].rateTargetMajorPerSourceMajor,'150.5');assert.equal(d.foreignTransferRecords[0].recordedAt,capturedAt);
   assert.deepEqual(d.foreignAccountProjections.map((p:{currencyCode:string;projectedMinor:string})=>[p.currencyCode,p.projectedMinor]),[['USD','9875'],['JPY','188']]);

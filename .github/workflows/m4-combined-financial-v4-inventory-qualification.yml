@@ -28,8 +28,8 @@ jobs:
 
 
 
-          printf '%s  %s\n' '5dc402c99332e5122e205c8ff0697a337dc28016b96019f88ba5d51c6ea3dffa' server/m4/combined-financial-inventory-fixture.ts | sha256sum --check --status
-          printf '%s  %s\n' 'cec005a1ccb6820099b19bf8553e5ab93fb02d40d561b65beab4632b49c58f3c' tests/m4-combined-financial-inventory-postgres.test.ts | sha256sum --check --status
+          printf '%s  %s\n' '64fd7e3f3b9192ef4be594bd1918667a32fa3edb2ebe273157f785fbfa4faf07' server/m4/combined-financial-inventory-fixture.ts | sha256sum --check --status
+          printf '%s  %s\n' '2898f4fd6a5c67cb7beee00bd3ac343695a56998ff8e8c28e3bb4fc1ca885e3f' tests/m4-combined-financial-inventory-postgres.test.ts | sha256sum --check --status
           test "$(git hash-object server/m4/currency-export-guard.ts)" = a42908e607e9c19fa0b33a2be04de13bcf4a21b7
           test "$(git hash-object server/m4/personal-currency-export.ts)" = 53cb0228440d99483f4eed1e5a391d4b1fd1bc72
           test "$(git hash-object server/m4/foreign-currency-transfers.ts)" = 410d51883611854590318bff743efdb13789f80b
@@ -39,8 +39,8 @@ jobs:
           test "$(git hash-object server/m4/manual-investment-fixture.sql)" = 5854bb307bf0dd1b49ffef27c27f992a678edea7
           test "$(git hash-object server/m4/release/013_foreign_currency_accounts.up.sql)" = 66d4fcb23b817b8b0514c5e14842e7810f1ac837
           test "$(git hash-object server/m4/release/014_foreign_currency_transfers.up.sql)" = 0372e4d7b925017e982d9fadd179140c21a5b2f7
-          test "$(git hash-object shared/m4/combined-financial-candidate.ts)" = 6aec1df266cf5d00e5db66e53606f3103dcfeecf
-          test "$(git hash-object tests/m4-combined-financial-candidate.test.ts)" = 458fd255c986370b15e648c3b42dee8bf70e0af0
+          test "$(git hash-object shared/m4/combined-financial-candidate.ts)" = 409ba9db47652e6e91f404095e397a503153f2a8
+          test "$(git hash-object tests/m4-combined-financial-candidate.test.ts)" = 226d6a66c24a76eab0bdec2a694491571bc1a1e2
           test "$(git hash-object server/db.ts)" = 17a8c649d48d4a8de3f0de0e02e8e6e305618e3d
           test "$(git hash-object server/start.ts)" = ea90a00ec6a1d7e5fb8712e247e1a5aebcee1ab8
           test "$(git hash-object server/config.ts)" = 687f24c4558545e649bc28fea1ff4818ce1e352d

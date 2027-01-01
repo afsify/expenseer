@@ -35,7 +35,7 @@ const selections={
     ${stamp('a.archived_at')} AS "archivedAt",a.version,${stamp('a.created_at')} AS "createdAt"
     FROM public.accounts a LEFT JOIN (SELECT account_id,sum(signed_paise) AS delta FROM public.ledger_entries WHERE workspace_id=$1 GROUP BY account_id) l ON l.account_id=a.id
     WHERE a.workspace_id=$1 ORDER BY a.id LIMIT $3`,
-  categories:`SELECT ${ws},id,name,kind,${stamp('archived_at')} AS "archivedAt",version,${stamp('created_at')} AS "createdAt"
+  categories:`SELECT ${ws},id,name,kind,${stamp('archived_at')} AS "archivedAt",version
     FROM public.categories WHERE workspace_id=$1 ORDER BY id LIMIT $3`,
   transactions:`SELECT ${ws},id,kind,currency AS "currencyCode",2 AS "minorDigits",account_id AS "accountId",destination_id AS "destinationId",category_id AS "categoryId",
     amount_paise::text AS "amountMinor",${stamp('occurred_at')} AS "occurredAt",${stamp('voided_at')} AS "voidedAt",notes,version,${stamp('created_at')} AS "createdAt"
