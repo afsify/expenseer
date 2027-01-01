@@ -195,6 +195,56 @@ test('isolated PostgreSQL backup and restore preserves complete currency v3 reco
         }
       }
     }
+
+    if(!isDeepStrictEqual(sourceMetadata.constraints,restoredMetadata.constraints)){
+      // Extra diagnostic snapshots only. Do not modify the original metadata
+      // capture or the complete assertion. No catalog values are logged.
+      const constraintIndex=sourceMetadata.constraints.findIndex((row,i)=>!isDeepStrictEqual(row,restoredMetadata.constraints[i]));
+      try{
+        const structural=async(db:typeof pool)=>inTransaction(db,async client=>{
+          await client.query('SET LOCAL search_path TO pg_catalog,public');
+          const result=await client.query(`SELECT c.relname,x.conname,x.contype,
+            r.relname AS referenced_table,
+            ARRAY(SELECT a.attname::text FROM unnest(x.conkey) WITH ORDINALITY AS k(attnum,ord)
+              JOIN pg_attribute a ON a.attrelid=x.conrelid AND a.attnum=k.attnum ORDER BY k.ord) AS columns,
+            ARRAY(SELECT a.attname::text FROM unnest(x.confkey) WITH ORDINALITY AS k(attnum,ord)
+              JOIN pg_attribute a ON a.attrelid=x.confrelid AND a.attnum=k.attnum ORDER BY k.ord) AS referenced_columns,
+            ARRAY[x.condeferrable,x.condeferred,x.convalidated,x.connoinherit,x.conislocal,x.conparentid=0] AS flags,
+            x.coninhcount, x.confupdtype, x.confdeltype, x.confmatchtype,
+            x.conpfeqop::text AS pk_ops,x.conppeqop::text AS pp_ops,x.conffeqop::text AS ff_ops,
+            x.conbin::text AS expression_tree,pg_get_expr(x.conbin,x.conrelid) AS expression,
+            pg_get_constraintdef(x.oid) AS stable_definition,
+            current_setting('search_path') AS diagnostic_path
+            FROM pg_constraint x JOIN pg_class c ON c.oid=x.conrelid
+              LEFT JOIN pg_class r ON r.oid=x.confrelid
+            WHERE c.relnamespace='public'::regnamespace AND c.relname LIKE 'foreign_currency_%'
+            ORDER BY c.relname,x.conname`);
+          return result.rows[constraintIndex];
+        },true);
+        const [expected,actual]=await Promise.all([structural(pool),structural(restored)]);
+        if(!expected||!actual)console.log('BACKUP_STRUCTURE unavailable=true');
+        else{
+          const knownTables=new Set(['foreign_currency_accounts','foreign_currency_release_permits','foreign_currency_transfer_records',
+            'foreign_currency_transfer_release_permits','foreign_currency_units','memberships']);
+          const knownColumns=new Set(['workspace_id','owner_user_id','user_id','id','code','name','kind','minor_digits','currency_code',
+            'export_contract','account_export_contract','opening_minor','archived_at','version','created_at','source_id','target_id',
+            'source_currency','target_currency','source_digits','target_digits','debit_minor','credit_minor','rate_target_per_source',
+            'rounded','occurred_at','recorded_at','source_factor','target_factor']);
+          const known=(row:Record<string,unknown>)=>typeof row.relname==='string'&&knownTables.has(row.relname)
+            && (row.referenced_table===null||typeof row.referenced_table==='string'&&knownTables.has(row.referenced_table))
+            &&[row.columns,row.referenced_columns].every(list=>Array.isArray(list)&&list.every(value=>typeof value==='string'&&knownColumns.has(value)));
+          const type=expected.contype==='f'?'foreign-key':expected.contype==='c'?'check':expected.contype==='p'?'primary-key':expected.contype==='u'?'unique':'other';
+          const equal=(...keys:string[])=>keys.every(key=>isDeepStrictEqual(expected[key],actual[key]));
+          console.log('BACKUP_STRUCTURE index='+constraintIndex+' type='+type+' knownIdentifiers='+(known(expected)&&known(actual))+
+            ' identityEqual='+equal('relname','conname','contype')+' columnsEqual='+equal('columns')+
+            ' referencedTableEqual='+equal('referenced_table')+' referencedColumnsEqual='+equal('referenced_columns')+
+            ' optionsEqual='+equal('flags','coninhcount','confupdtype','confdeltype','confmatchtype')+
+            ' operatorsEqual='+equal('pk_ops','pp_ops','ff_ops')+' treeEqual='+equal('expression_tree')+
+            ' expressionEqual='+equal('expression')+' stableDefinitionEqual='+equal('stable_definition')+
+            ' searchPathEqual='+equal('diagnostic_path'));
+        }
+      }catch{console.log('BACKUP_STRUCTURE unavailable=true');}
+    }
     assert.deepEqual(restoredMetadata,sourceMetadata);
     assert.equal(await restoredPairs.exportJson(first.scope),before);assert.equal(await restoredPairs.exportJson(second.scope),otherBefore);
     assert.equal(await readPersonalCurrencyJson(restored,v2.scope,release2),v2Before);
