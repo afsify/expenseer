@@ -18,6 +18,7 @@ import { reportMenuItem } from './m2/report-controller.ts';
 import { ReconcileStatement } from './m2/ReconcileStatement.tsx';
 import { PersonalCsvDownload } from './m2/PersonalCsvDownload.tsx';
 import { PersonalXlsxDownload } from './m3/PersonalXlsxDownload.tsx';
+import { ForeignAccountDrafts } from './m4/ForeignAccountDrafts.tsx';
 import { TransactionLabelEditor } from './m2/TransactionLabelEditor.tsx';
 import { Budgets } from './m3/Budgets.tsx';
 import { Goals } from './m3/Goals.tsx';
@@ -322,7 +323,7 @@ function Operations({ signOut }: { signOut: () => void }) {
   </main>;
 }
 
-type WorkspaceIdentity = Identity & { features?: { reconciliation?: boolean; personalCsv?: boolean; personalXlsx?: boolean; labels?: boolean; budgets?: boolean; goals?: boolean; plannedPayments?: boolean; recurringReminders?: boolean; transactionTemplates?: boolean; expenseForecast?: boolean; savedHistoryFilters?: boolean; categoryRules?: boolean; bulkExpenseCategory?: boolean; reportingExclusions?: boolean } };
+type WorkspaceIdentity = Identity & { features?: { reconciliation?: boolean; personalCsv?: boolean; personalXlsx?: boolean; foreignAccountDrafts?: boolean; labels?: boolean; budgets?: boolean; goals?: boolean; plannedPayments?: boolean; recurringReminders?: boolean; transactionTemplates?: boolean; expenseForecast?: boolean; savedHistoryFilters?: boolean; categoryRules?: boolean; bulkExpenseCategory?: boolean; reportingExclusions?: boolean } };
 
 export function Workspace({ enableCsvImport = false, enableCategoryReports = false, enableReconciliation = false }: {
   enableCsvImport?: boolean; enableCategoryReports?: boolean; enableReconciliation?: boolean;
@@ -524,6 +525,8 @@ export function Workspace({ enableCsvImport = false, enableCategoryReports = fal
         <PersonalCsvDownload key={identity.csrfToken} />}
       {active === '/app/preferences' && identity.features?.personalXlsx === true &&
         <PersonalXlsxDownload key={identity.csrfToken} />}
+      {active === '/app/preferences' && identity.features?.foreignAccountDrafts === true &&
+        <ForeignAccountDrafts key={identity.csrfToken} csrf={identity.csrfToken} />}
     </main>
     {selection && <Modal key={selection.kind + ('id' in selection ? selection.id : '')} title={selection.title} onClose={close}>
       {modalAttempts.length > 0 && <PostingRetries attempts={modalAttempts} busy={busy} retry={retry} />}

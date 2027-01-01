@@ -40,16 +40,17 @@ import { formatSplitHistoryCsv, readSplitHistoryExport } from './m3/expense-cate
 import { cloneFixtureTransaction, fixtureCloneInput } from './m3/expense-category-split-clone.ts';
 import { expenseCategorySplitService } from './m3/expense-category-split-service.ts';
 import { expenseSplitStorageInput } from './m3/expense-category-split-storage.ts';
+import { foreignAccountDrafts, foreignAccountDraftBody } from './m4/foreign-account-drafts.ts';
 
 type Options = { pool: Pool; origin: string; localTest: boolean; staticDirectory?: string; hostedIngressToken?: string;
   enableCsvImport?: boolean; enableCategoryReports?: boolean; enableReconciliation?: boolean; enablePersonalCsv?: boolean;
-  enableLabels?: boolean; enableBudgets?: boolean; enableGoals?: boolean; enablePlannedPayments?: boolean; enableRecurringReminders?: boolean; enableTransactionTemplates?: boolean; enableExpenseForecast?: boolean; enableSavedHistoryFilters?: boolean; enableCategoryRules?: boolean; enableBulkExpenseCategory?: boolean; enableReportingExclusions?: boolean; expenseSplitFixture?: 'synthetic-only' };
+  enableLabels?: boolean; enableBudgets?: boolean; enableGoals?: boolean; enablePlannedPayments?: boolean; enableRecurringReminders?: boolean; enableTransactionTemplates?: boolean; enableExpenseForecast?: boolean; enableSavedHistoryFilters?: boolean; enableCategoryRules?: boolean; enableBulkExpenseCategory?: boolean; enableReportingExclusions?: boolean; expenseSplitFixture?: 'synthetic-only'; foreignAccountDraftFixture?: 'synthetic-only' };
 type State = { session?: Session; token?: string; scope?: Scope };
 type Res = Response<unknown, State>;
 const unsafe = (method: string) => !['GET', 'HEAD', 'OPTIONS'].includes(method);
 export function createApp({ pool, origin, localTest, staticDirectory, hostedIngressToken,
   enableCsvImport = false, enableCategoryReports = false, enableReconciliation = false, enablePersonalCsv = false,
-  enableLabels = false, enableBudgets = false, enableGoals = false, enablePlannedPayments = false, enableRecurringReminders = false, enableTransactionTemplates = false, enableExpenseForecast = false, enableSavedHistoryFilters = false, enableCategoryRules = false, enableBulkExpenseCategory = false, enableReportingExclusions = false, expenseSplitFixture }: Options) {
+  enableLabels = false, enableBudgets = false, enableGoals = false, enablePlannedPayments = false, enableRecurringReminders = false, enableTransactionTemplates = false, enableExpenseForecast = false, enableSavedHistoryFilters = false, enableCategoryRules = false, enableBulkExpenseCategory = false, enableReportingExclusions = false, expenseSplitFixture, foreignAccountDraftFixture }: Options) {
   const app = express();
   const api = express.Router();
   const auth = express.Router();
@@ -57,6 +58,11 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
   const requiredHost = new URL(origin).host;
   const hosted = hostedIngressToken !== undefined;
   const protectFixtureSplits = !hosted && localTest === true && expenseSplitFixture === 'synthetic-only' && new URL(origin).hostname === '127.0.0.1';
+  // Only the dedicated disposable CI starter supplies this explicit option.
+  const m4DraftEnabled = !hosted && localTest === true && foreignAccountDraftFixture === 'synthetic-only'
+    && origin === 'http://127.0.0.1:4173' && process.env.GITHUB_REF === 'refs/heads/m4-foreign-account-ui-qualification'
+    && process.env.EXPENSEER_CI_M4_FOREIGN_DRAFT_UI === '1';
+  const m4Drafts = m4DraftEnabled ? foreignAccountDrafts(pool) : null;
   const forecastEnabled = !hosted && localTest && enableExpenseForecast && enablePlannedPayments && enableRecurringReminders;
   const cookieOptions = { httpOnly: true, sameSite: 'strict' as const, path: '/api/v1', secure: hosted };
   const apiRate = fixedWindow(300, 60_000);
@@ -190,6 +196,7 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
     const { name, workspaceId, workspaceName, plan, showArchivedAccounts, csrfToken, isAdmin } = res.locals.session!;
     const features = {
       ...(!hosted && enableReconciliation && workspaceId && !isAdmin && plan === 'free' ? { reconciliation: true } : {}),
+      ...(m4Drafts && req.socket.remoteAddress === '127.0.0.1' && workspaceId && !isAdmin && plan === 'free' ? { foreignAccountDrafts: true } : {}),
       ...(!hosted && enablePersonalCsv && workspaceId && !isAdmin && plan === 'free' ? { personalCsv: true } : {}),
       ...(protectFixtureSplits && req.socket.remoteAddress === '127.0.0.1' && workspaceId && !isAdmin && plan === 'free' ? { personalXlsx: true } : {}),
       ...(!hosted && enableLabels && workspaceId && !isAdmin && plan === 'free' ? { labels: true } : {}),
@@ -243,6 +250,36 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
   function command<T>(req: Request, res: Res, operation: string, payload: unknown, execute: (client: PoolClient) => Promise<T>) {
     const key = check(schema.identifier, req.get('Idempotency-Key'));
     return runCommand(pool, { scope: scope(res), operation, key, payload }, execute);
+  }
+
+  if (m4Drafts) {
+    const requireM4Loopback = (req: Request) => {
+      if (req.socket.remoteAddress !== '127.0.0.1') throw new HttpError(404, 'not_found', 'This API route is unavailable.');
+    };
+    privateApi.get('/fixture/foreign-account-drafts', async (req, res: Res) => {
+      requireM4Loopback(req);
+      if (Object.keys(req.query).length) throw new HttpError(400, 'invalid_input', 'No draft filters are supported.');
+      const owner = scope(res);
+      const [items, currencies] = await Promise.all([m4Drafts.list(owner), m4Drafts.catalogue(owner)]);
+      res.json({ draftOnly: true, items, currencies });
+    });
+    privateApi.post('/fixture/foreign-account-drafts', async (req, res: Res) => {
+      requireM4Loopback(req);
+      const input = check(foreignAccountDraftBody, req.body);
+      const key = check(schema.identifier, req.get('Idempotency-Key'));
+      try {
+        res.status(201).json(await m4Drafts.create(scope(res), { ...input, id: key }));
+      } catch (error) {
+        if (error instanceof Error && 'code' in error && error.code === '23505') {
+          throw new HttpError(409, 'duplicate_draft_name', 'A fictional account draft already uses that name.');
+        }
+        throw error;
+      }
+    });
+    privateApi.get('/fixture/foreign-account-drafts/:id', async (req, res: Res) => {
+      requireM4Loopback(req);
+      res.json(await m4Drafts.read(scope(res), id(req)));
+    });
   }
 
   privateApi.patch('/preferences', async (req, res: Res) => {

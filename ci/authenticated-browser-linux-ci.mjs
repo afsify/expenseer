@@ -12,12 +12,15 @@ const origin = 'http://127.0.0.1:4173';
 const data = [];
 for await (const chunk of process.stdin) data.push(chunk);
 const input = JSON.parse(Buffer.concat(data).toString('utf8'));
-if (!['desktop','mobile','restart','m2','split-clone'].includes(input.stage) || !/^smoke-[a-z0-9-]+@example\.test$/.test(input.email) ||
+if (!['desktop','mobile','restart','m2','split-clone','m4-accounts','m4-accounts-default'].includes(input.stage) || !/^smoke-[a-z0-9-]+@example\.test$/.test(input.email) ||
     !/^[A-F0-9]{48}$/.test(input.password)) throw new Error('Invalid private fictional browser inputs');
-if (['m2','split-clone'].includes(input.stage) && (!/^smoke-[a-z0-9-]+@example\.test$/.test(input.otherEmail)
+if (['m2','split-clone','m4-accounts'].includes(input.stage) && (!/^smoke-[a-z0-9-]+@example\.test$/.test(input.otherEmail)
     || input.otherEmail === input.email || !/^[A-F0-9]{48}$/.test(input.otherPassword))) {
  throw new Error('M2 and split clone require a separate fictional owner');
 }
+if (['m4-accounts','m4-accounts-default'].includes(input.stage) &&
+    (process.env.CI!=='true'||process.env.GITHUB_ACTIONS!=='true'||process.env.GITHUB_REF!=='refs/heads/m4-foreign-account-ui-qualification'
+      ||process.env.GITHUB_REF_TYPE!=='branch')) throw new Error('M4 browser requires isolated CI branch');
 const mobile = input.stage === 'mobile';
 const size = mobile ? {width:390,height:844,mobile:true} : {width:1440,height:900,mobile:false};
 /* Runner prerequisites: Linux, Node 22, a reviewed sandbox-capable Chromium
@@ -190,7 +193,150 @@ try {
  assert.match(version.product,/^(?:HeadlessChrome|Chrome|Chromium|Edg|Edge)\/\d+/);
  console.log('BROWSER '+version.product+' '+size.width+'x'+size.height);
 
- if(input.stage==='m2'){
+ if(input.stage==='m4-accounts'){
+  current='M4 fictional account draft authentication';
+  await open('/sign-in','Welcome back');
+  assert.equal(await evaluate(async()=> (await fetch('/api/v1/fixture/foreign-account-drafts')).status),401);
+  async function registerM4(email,password,name){
+   await open('/register','Create your workspace');
+   await fill('input[name=name]',name);
+   await fill('input[name=email]',email);
+   await fill('input[name=password]',password);
+   await button('Create workspace','form button[type=submit]');
+   await check(()=>/^[a-f0-9]{64}$/.test(document.querySelector('input[name=token]')?.value??''),'fictional M4 verification code');
+   await button('Verify account','form button[type=submit]');
+   await heading('Welcome back');
+   await signIn(email,password);
+  }
+  await registerM4(input.email,input.password,'Fictional M4 account owner');
+  await nav('/app/accounts','Accounts');
+  await button('Add account');
+  await fill('dialog input[name=name]','Fictional M4 INR cash');
+  await fill('dialog select[name=kind]','cash');
+  await fill('dialog input[name=opening]','75.00');
+  await button('Save account','dialog button[type=submit]');
+  await noDialog();
+  await check(()=>[...document.querySelectorAll('.account-row')].some(e=>e.textContent.includes('Fictional M4 INR cash')),'ordinary INR account visible');
+  async function ordinarySnapshot(){
+   return evaluate(async()=>{
+    const dashboard=await fetch('/api/v1/dashboard?month=2026-08');
+    const accounts=await fetch('/api/v1/accounts');
+    const csv=await fetch('/api/v1/exports/personal.csv');
+    if([dashboard,accounts,csv].some(response=>response.status!==200)) throw new Error('Missing ordinary fixture snapshot');
+    return {dashboard:await dashboard.json(),accounts:await accounts.json(),csv:await csv.text()};
+   });
+  }
+  const ordinary=await ordinarySnapshot();
+  assert.equal(ordinary.dashboard.netBalancePaise,'7500');
+  assert.equal(ordinary.accounts.items.length,1);
+  assert.equal(ordinary.accounts.items[0].currency,'INR');
+  await nav('/app/preferences','Settings');
+  const panel='section[aria-label="Fictional currency account drafts"]';
+  await check(s=>document.querySelector(s)?.innerText.includes('No fictional account drafts yet.'),'empty fictional draft panel',panel);
+  assert.deepEqual(await evaluate(async()=>{
+   const me=await (await fetch('/api/v1/auth/me')).json();
+   const response=await fetch('/api/v1/fixture/foreign-account-drafts');
+   const data=await response.json();
+   return [me.features?.foreignAccountDrafts,response.status,data.draftOnly,data.items,data.currencies];
+  }),[true,200,true,[],[{code:'QAA',minorDigits:0},{code:'QAB',minorDigits:2},{code:'QAC',minorDigits:3}]]);
+  current='M4 fictional account exact create and lost-response replay';
+  await evaluate(()=>{
+   const upstream=window.fetch.bind(window);
+   window.m4AccountWrites=[];
+   let lose=true;
+   window.fetch=async(resource,options)=>{
+    const response=await upstream(resource,options);
+    if(resource==='/api/v1/fixture/foreign-account-drafts'&&options?.method==='POST'){
+     const body=await response.clone().json();
+     window.m4AccountWrites.push({key:new Headers(options.headers).get('Idempotency-Key'),body:JSON.parse(options.body),status:response.status,result:body});
+     if(response.status===201&&lose){lose=false;throw new TypeError('Fictional account draft response lost after commit');}
+    }
+    return response;
+   };
+  });
+  await fill(panel+' input[name=draftName]','Fictional M4 exact draft');
+  await fill(panel+' select[name=draftCurrency]','QAA');
+  await fill(panel+' input[name=draftOpening]','1.1');
+  await button('Create fictional draft',panel+' button');
+  await check(s=>document.querySelector(s+' [role=alert]')?.innerText.includes('up to 0 decimal places'),'invalid fictional precision rejected',panel);
+  assert.equal(await evaluate(()=>window.m4AccountWrites.length),0);
+  await fill(panel+' select[name=draftCurrency]','QAC');
+  await fill(panel+' input[name=draftOpening]','12.345');
+  await button('Create fictional draft',panel+' button');
+  await check(s=>document.querySelector(s+' [role=alert]')?.innerText.includes('retry the unchanged draft'),'lost response indicated',panel);
+  await button('Create fictional draft',panel+' button');
+  await check(s=>document.querySelector(s)?.innerText.includes('Opening draft amount: 12.345 QAC')
+    && document.querySelector(s)?.innerText.includes('Fictional account draft created.'),'exact fictional draft after replay',panel);
+  const writes=await evaluate(()=>window.m4AccountWrites);
+  assert.equal(writes.length,2);
+  assert.equal(writes[0].status,201);
+  assert.deepEqual(writes[1],writes[0]);
+  const row=writes[0].result;
+  assert.deepEqual(row,{id:writes[0].key,name:'Fictional M4 exact draft',kind:'cash',currencyCode:'QAC',
+   minorDigits:3,openingMinor:'12345',openingAmount:'12.345',draftOnly:true});
+  assert.deepEqual(await evaluate(async()=>{
+   const res=await fetch('/api/v1/fixture/foreign-account-drafts');
+   return (await res.json()).items;
+  }),[row]);
+  assert.deepEqual(await evaluate(row=>fetch('/api/v1/fixture/foreign-account-drafts/'+row).then(r=>r.json()),row.id),row);
+  const denied=await evaluate(async (write)=>{
+   // Replay helper above only intercepts writes that use the exact relative path.
+   const path='/api/v1/fixture/foreign-account-drafts';
+   const me=await (await fetch('/api/v1/auth/me')).json();
+   const headers={'Content-Type':'application/json','X-CSRF-Token':me.csrfToken,'Idempotency-Key':write.key};
+   const retry=await fetch(path,{method:'POST',headers,body:JSON.stringify({...write.body,openingAmount:'12.346'})});
+   const noCsrf=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':crypto.randomUUID()},body:JSON.stringify(write.body)});
+   const extra=await fetch(path,{method:'POST',headers:{...headers,'Idempotency-Key':crypto.randomUUID()},body:JSON.stringify({...write.body,workspaceId:crypto.randomUUID()})});
+   return [retry.status,(await retry.json()).error.code,noCsrf.status,(await noCsrf.json()).error.code,extra.status];
+  },writes[0]);
+  assert.deepEqual(denied,[409,'idempotency_mismatch',403,'csrf_denied',400]);
+  assert.deepEqual(await ordinarySnapshot(),ordinary);
+  await storage();
+  pass('visible exact fictional QAC draft, local precision validation, same-key lost response replay, CSRF and forged-scope denial, unchanged INR ledger/CSV');
+  current='M4 second fictional owner isolation';
+  await signOut();
+  await registerM4(input.otherEmail,input.otherPassword,'Fictional M4 second owner');
+  await nav('/app/preferences','Settings');
+  await check(s=>document.querySelector(s)?.innerText.includes('No fictional account drafts yet.'),'second owner empty fictional drafts',panel);
+  assert.deepEqual(await evaluate(async id=>{
+   const list=await fetch('/api/v1/fixture/foreign-account-drafts');
+   const detail=await fetch('/api/v1/fixture/foreign-account-drafts/'+id);
+   return [list.status,(await list.json()).items,detail.status];
+  },row.id),[200,[],404]);
+  await fill(panel+' input[name=draftName]','Fictional M4 exact draft');
+  await fill(panel+' select[name=draftCurrency]','QAA');
+  await fill(panel+' input[name=draftOpening]','9000000000000000');
+  await button('Create fictional draft',panel+' button');
+  await check(s=>document.querySelector(s)?.innerText.includes('9000000000000000 QAA'),'second owner exact whole-unit draft',panel);
+  const foreign=await evaluate(async()=> (await (await fetch('/api/v1/fixture/foreign-account-drafts')).json()).items);
+  assert.equal(foreign.length,1);
+  assert.notEqual(foreign[0].id,row.id);
+  assert.equal(foreign[0].openingMinor,'9000000000000000');
+  await signOut();
+  await signIn(input.email,input.password);
+  await nav('/app/preferences','Settings');
+  await check(s=>document.querySelector(s)?.innerText.includes('12.345 QAC'),'first owner draft restored',panel);
+  assert.deepEqual(await evaluate(async()=> (await (await fetch('/api/v1/fixture/foreign-account-drafts')).json()).items),[row]);
+  await storage();
+  await signOut();
+  pass('separate fictional owner list/detail isolation and exact whole-unit draft');
+ } else if(input.stage==='m4-accounts-default'){
+  current='M4 ordinary restart gate';
+  await signIn(input.email,input.password);
+  await nav('/app/preferences','Settings');
+  assert.deepEqual(await evaluate(async()=>{
+   const me=await (await fetch('/api/v1/auth/me')).json();
+   const get=await fetch('/api/v1/fixture/foreign-account-drafts');
+   const write=await fetch('/api/v1/fixture/foreign-account-drafts',{method:'POST',
+    headers:{'Content-Type':'application/json','X-CSRF-Token':me.csrfToken,'Idempotency-Key':crypto.randomUUID()},
+    body:JSON.stringify({name:'Fictional denied draft',kind:'cash',currencyCode:'QAA',openingAmount:'1'})});
+   return [Boolean(me.features?.foreignAccountDrafts),get.status,write.status,
+    document.querySelector('section[aria-label="Fictional currency account drafts"]')===null];
+  }),[false,404,404,true]);
+  await storage();
+  await signOut();
+  pass('ordinary restart exposes no fictional account capability, route or UI despite retained fixture records');
+ } else if(input.stage==='m2'){
   current='M2 account and duplicate preview';
   await signIn(input.email,input.password);
   await nav('/app/accounts','Accounts');
