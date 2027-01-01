@@ -77,16 +77,16 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
     && origin === 'http://127.0.0.1:4173'
     && process.env.CI === 'true' && process.env.GITHUB_ACTIONS === 'true'
     && process.env.GITHUB_REF_TYPE === 'branch'
-    && ['refs/heads/m4-real-currency-api-qualification','refs/heads/m4-real-currency-ui-qualification','refs/heads/m4-real-currency-transfer-api-qualification','refs/heads/m4-real-currency-transfer-ui-qualification','refs/heads/m4-real-currency-v3-admission-qualification'].includes(process.env.GITHUB_REF ?? '')
+    && ['refs/heads/m4-real-currency-api-qualification','refs/heads/m4-real-currency-ui-qualification','refs/heads/m4-real-currency-transfer-api-qualification','refs/heads/m4-real-currency-transfer-ui-qualification','refs/heads/m4-real-currency-v3-admission-qualification','refs/heads/m4-currency-ledger-admission-qualification'].includes(process.env.GITHUB_REF ?? '')
     && process.env.EXPENSEER_CI_M4_REAL_CURRENCY_API === '1'
     ? { enabled: true, exportContract: personalCurrencyExportContract } : null;
   const realAccounts = m4Release ? foreignCurrencyAccounts(pool, m4Release) : null;
   const m4TransferRelease = m4Release && realCurrencyTransferReleaseFixture === 'synthetic-only'
-    && ['refs/heads/m4-real-currency-transfer-api-qualification','refs/heads/m4-real-currency-transfer-ui-qualification','refs/heads/m4-real-currency-v3-admission-qualification'].includes(process.env.GITHUB_REF ?? '')
+    && ['refs/heads/m4-real-currency-transfer-api-qualification','refs/heads/m4-real-currency-transfer-ui-qualification','refs/heads/m4-real-currency-v3-admission-qualification','refs/heads/m4-currency-ledger-admission-qualification'].includes(process.env.GITHUB_REF ?? '')
     && process.env.EXPENSEER_CI_M4_REAL_TRANSFER_API === '1'
     ? { enabled: true, exportContract: personalCurrencyV3Contract } : null;
   const realTransfers = m4TransferRelease ? foreignCurrencyTransferRecords(pool, m4TransferRelease) : null;
-  const v3AccountAdmission = m4TransferRelease && process.env.GITHUB_REF === 'refs/heads/m4-real-currency-v3-admission-qualification'
+  const v3AccountAdmission = m4TransferRelease && ['refs/heads/m4-real-currency-v3-admission-qualification','refs/heads/m4-currency-ledger-admission-qualification'].includes(process.env.GITHUB_REF ?? '')
     && process.env.EXPENSEER_CI_M4_V3_ACCOUNT_ADMISSION === '1' ? foreignCurrencyAccounts(pool,m4TransferRelease) : null;
   async function realCurrencyFixtureIdentity(req: Request, owner: Scope): Promise<boolean> {
     if (!realAccounts || req.socket.remoteAddress !== '127.0.0.1') return false;

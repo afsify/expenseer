@@ -48,7 +48,7 @@ export function errorMessage(error: unknown) {
 const postingRejections = new Set([
   'invalid_input', 'invalid_json', 'invalid_host', 'payload_too_large', 'unsupported_media_type',
   'origin_denied', 'csrf_denied', 'sign_in_required', 'workspace_required', 'rate_limited', 'not_found',
-  'currency_mismatch', 'category_type', 'archived_account', 'archived_category', 'stale_version', 'already_voided',
+  'currency_export_admission_unavailable', 'currency_mismatch', 'category_type', 'archived_account', 'archived_category', 'stale_version', 'already_voided',
 ]);
 const fixtureCloneRejections = new Set([
   'clone_unavailable', 'split_clone_posting_changed', 'split_clone_invalid_allocations', 'unavailable_category',
@@ -74,7 +74,7 @@ export function postingSession(csrf: string) {
 
 const splitRejections = new Set(['invalid_input', 'invalid_json', 'origin_denied', 'csrf_denied', 'sign_in_required',
   'workspace_required', 'not_found', 'stale_version', 'invalid_expense', 'invalid_allocations',
-  'duplicate_category', 'unavailable_category', 'amount_mismatch', 'expense_split_version_limit']);
+  'duplicate_category', 'unavailable_category', 'amount_mismatch', 'expense_split_version_limit', 'currency_export_admission_unavailable']);
 
 export function splitMutationSession(csrf: string) {
   return createSplitAttempts(csrf, async ({ id, method, body, key }, csrfToken, signal) => {

@@ -239,3 +239,48 @@ projection with zero transfer delta; existing records and projections remain
 unchanged. Account edits, deletion, global writer admission, restore/import,
 production migrations/provisioning and ordinary/hosted feature activation
 remain outside this rehearsal. No real funds movement or live rates.
+
+## Cross-writer currency export admission rehearsal
+
+The existing prospective currency write admission alone did not protect a
+previously complete file against a later INR writer. The workspace mutation
+command now checks complete currency export admission after command effects,
+before storing its idempotency success receipt and committing, using the same
+transaction and advisory lock as currency opening and pair admission. On an
+export admission failure the mutation and new key are both rolled back. A
+previous successful same-key replay returns its stored receipt without another
+mutation, and does not require new admission.
+
+Ordinary 001-012 deployments without the foreign table and workspaces with
+no actual foreign openings return immediately from the guard. A workspace
+with actual foreign openings must keep a complete v2 snapshot; if it has a
+v3 owner permit or any paired records it must instead keep the complete v3
+snapshot. No row locks are acquired after taking the workspace lock. The
+pre-existing v2/v3 permission and snapshot checks remain authoritative.
+The guard operates even if ordinary or hosted routes do not expose FX features.
+No ordinary/hosted activation, live rate, migration or permit provisioning
+is added.
+
+Audited writers: account create/update, category create/update, transaction
+create/update/void/fixture-clone, CSV confirmation, transaction labels and
+reporting-exclusion, expense split replace/clear and bulk recategorization
+all pass through the shared command (including the version-changing
+operations). Other command metadata writes also pass through it. Opening
+account and paired records use their own already qualified admission under
+the same workspace lock. Registration inserts initial categories into a
+new workspace before it has foreign rows; preferences and reconciliation
+do not modify exported ledger entities. Filtered transaction and split-history
+exports are not complete personal backups. Personal CSV/XLSX remain fail
+closed for foreign records. Existing seed paths use command admission; no
+full backup/restore/import for the v3 contract or production 013/014 grants
+or permit provisioner exists. Direct operational SQL remains outside the
+application writer protocol and requires offline reviewed migration,
+storage/restore compatibility and capacity planning before release.
+
+Disposable PostgreSQL qualification covers supported legacy posting and
+voiding after a pair; concurrent category commands at the exact snapshot
+bound (one succeeds, one rolls back with its idempotency key); same-key
+replay; ordinary and hosted restart denial of an over-bound change; v2-only
+foreign owner bound; INR-only owner unchanged; and recovery after removal
+of a synthetic capacity fixture. This is not production readiness or a
+global storage quota for all application data.

@@ -13,11 +13,12 @@ import type { Scope } from '../server/model.ts';
 test('real paired currency API requires owner, explicit manual confirmation and v3 export', async () => {
   assert.equal(process.env.CI, 'true');
   assert.equal(process.env.GITHUB_ACTIONS, 'true');
-  assert.ok(['refs/heads/m4-real-currency-transfer-api-qualification','refs/heads/m4-real-currency-transfer-ui-qualification','refs/heads/m4-real-currency-v3-admission-qualification'].includes(process.env.GITHUB_REF ?? ''));
+  assert.ok(['refs/heads/m4-real-currency-transfer-api-qualification','refs/heads/m4-real-currency-transfer-ui-qualification','refs/heads/m4-real-currency-v3-admission-qualification','refs/heads/m4-currency-ledger-admission-qualification'].includes(process.env.GITHUB_REF ?? ''));
   assert.equal(process.env.GITHUB_REF_TYPE, 'branch');
   assert.equal(process.env.EXPENSEER_CI_M4_REAL_CURRENCY_API, '1');
   assert.equal(process.env.EXPENSEER_CI_M4_REAL_TRANSFER_API, '1');
-  const admission = process.env.GITHUB_REF==='refs/heads/m4-real-currency-v3-admission-qualification';
+  const admission = ['refs/heads/m4-real-currency-v3-admission-qualification','refs/heads/m4-currency-ledger-admission-qualification'].includes(process.env.GITHUB_REF ?? '');
+  const ledgerAdmission=process.env.GITHUB_REF==='refs/heads/m4-currency-ledger-admission-qualification';
   if(admission) assert.equal(process.env.EXPENSEER_CI_M4_V3_ACCOUNT_ADMISSION,'1');
   const url = localDatabaseUrl(process.env.TEST_DATABASE_URL, 'expenseer_test');
   const address = new URL(url);
@@ -320,6 +321,77 @@ test('real paired currency API requires owner, explicit manual confirmation and 
         assert.deepEqual((await post(first,accountsV3,body,newKey)).json,createdAccount.json);
         assert.deepEqual((await request('/dashboard?month=2026-08',first)).json,before.json);
         assert.deepEqual((await request(reportPath,first)).json,report.json);
+      }
+
+      if(ledgerAdmission){
+        // The existing foreign pair and v3 admission both remain valid while
+        // legacy writers operate at the exact export category bound.
+        const beforeLegacyWrite=await request(v3,first);
+        const legacyPost=await post(first,'/transactions',{kind:'expense',accountId:cash.json.id,categoryId:category.json.id,amount:'1.23',occurredAt:'2026-08-02T00:00:00+05:30',notes:'Fictional post-pair INR expense'});
+        assert.equal(legacyPost.status,201);
+        const afterLegacyWrite=await request(v3,first);assert.equal(afterLegacyWrite.status,200);
+        assert.equal(afterLegacyWrite.json.inrLedger.transactions.find((row:{id:string})=>row.id===legacyPost.json.id).amountMinor,'123');
+        assert.deepEqual(afterLegacyWrite.json.foreignTransferRecords,beforeLegacyWrite.json.foreignTransferRecords);
+        assert.deepEqual(afterLegacyWrite.json.foreignAccountProjections,beforeLegacyWrite.json.foreignAccountProjections);
+        const voided=await post(first,'/transactions/'+legacyPost.json.id+'/void',{version:legacyPost.json.version});assert.equal(voided.status,200);
+        const baseExport=await request(v3,first);
+        assert.equal(baseExport.status,200);
+        assert.notEqual(baseExport.json.inrLedger.transactions.find((row:{id:string})=>row.id===legacyPost.json.id).voidedAt,null);
+        assert.equal((await request('/dashboard?month=2026-08',first)).json.netBalancePaise,'7295');
+        const n=baseExport.json.inrLedger.categories.length;
+        assert.ok(n>0&&n<999);
+        await pool.query(`INSERT INTO public.categories(workspace_id,id,name,kind)
+          SELECT $1,gen_random_uuid(),'Fictional near capacity '||i,'expense' FROM generate_series(1,$2::int) i`,[first.scope.workspaceId,999-n]);
+        const near=await request(v3,first);assert.equal(near.status,200);assert.equal(near.json.inrLedger.categories.length,999);
+        const nameA={name:'Fictional admission A',kind:'expense'},nameB={name:'Fictional admission B',kind:'expense'};
+        const keyA=randomUUID(),keyB=randomUUID();
+        const results=await Promise.all([post(first,'/categories',nameA,keyA),post(first,'/categories',nameB,keyB)]);
+        const accepted=results.findIndex(row=>row.status===201);assert.ok(accepted===0||accepted===1);
+        const rejected=1-accepted,keys=[keyA,keyB],bodies=[nameA,nameB];
+        expectError(results[rejected],422,'currency_export_admission_unavailable');
+        assert.equal((await request(v3,first)).json.inrLedger.categories.length,1000);
+        const exact=await request(v3,first);assert.equal(exact.status,200);
+        assert.deepEqual(exact.json.foreignTransferRecords,near.json.foreignTransferRecords);
+        assert.deepEqual(exact.json.foreignAccountProjections,near.json.foreignAccountProjections);
+        const savedKey=keys[accepted],failedKey=keys[rejected];
+        const stored=await pool.query<{key:string}>(`SELECT key::text FROM public.idempotency_keys
+          WHERE workspace_id=$1 AND user_id=$2 AND operation='category.create' AND key=ANY($3::uuid[])`,
+          [first.scope.workspaceId,first.scope.userId,[savedKey,failedKey]]);
+        assert.deepEqual(stored.rows,[{key:savedKey}]);
+        assert.deepEqual((await post(first,'/categories',bodies[accepted],savedKey)).json,results[accepted].json);
+        expectError(await post(first,'/categories',bodies[rejected],failedKey),422,'currency_export_admission_unavailable');
+        await start('ordinary'); // guard is independent of the v3 exposure gate
+        expectError(await post(first,'/categories',bodies[rejected],failedKey),422,'currency_export_admission_unavailable');
+        await start('hosted');
+        expectError(await post(first,'/categories',bodies[rejected],failedKey),422,'currency_export_admission_unavailable');
+        await start('rehearsal');
+        assert.equal((await request(v3,first)).raw,exact.raw);
+        // Ordinary INR-only third owner remains unrestricted by the foreign
+        // export cap even when prospective tables are installed.
+        const normalName={name:'Fictional ordinary over bound',kind:'expense'};
+        const normalCount=(await pool.query<{count:number}>('SELECT count(*)::int AS count FROM public.categories WHERE workspace_id=$1',[denied.scope.workspaceId])).rows[0].count;
+        await pool.query(`INSERT INTO public.categories(workspace_id,id,name,kind)
+          SELECT $1,gen_random_uuid(),'Fictional ordinary bound '||i,'expense' FROM generate_series(1,$2::int) i`,[denied.scope.workspaceId,1000-normalCount]);
+        const normal=await post(denied,'/categories',normalName);assert.equal(normal.status,201);
+        assert.equal((await pool.query<{count:number}>('SELECT count(*)::int AS count FROM public.categories WHERE workspace_id=$1',[denied.scope.workspaceId])).rows[0].count,1001);
+        // Existing v2-only foreign workspace has no v3 permit: its own complete
+        // v2 export is the enforced invariant. Existing pair owner remains isolated.
+        const v2Owner=await enroll(5);await v2Permit(v2Owner);
+        await create(v2Owner,'Fictional v2 EUR','EUR','1.00');
+        const v2Count=(await pool.query<{count:number}>('SELECT count(*)::int AS count FROM public.categories WHERE workspace_id=$1',[v2Owner.scope.workspaceId])).rows[0].count;
+        await pool.query(`INSERT INTO public.categories(workspace_id,id,name,kind)
+          SELECT $1,gen_random_uuid(),'Fictional v2 near bound '||i,'expense' FROM generate_series(1,$2::int) i`,[v2Owner.scope.workspaceId,1000-v2Count]);
+        const v2Full=await request(v2,v2Owner);assert.equal(v2Full.status,200);
+        expectError(await post(v2Owner,'/categories',{name:'Fictional v2 blocked',kind:'expense'}),422,'currency_export_admission_unavailable');
+        assert.equal((await request(v2,v2Owner)).raw,v2Full.raw);
+        // Explicitly restore only the disposable near-capacity fixture; the
+        // failed request key is free for a legitimate new attempt.
+        await pool.query(`DELETE FROM public.categories WHERE workspace_id=$1 AND name LIKE 'Fictional near capacity %'`,[first.scope.workspaceId]);
+        const recovered=await post(first,'/categories',bodies[rejected],failedKey);
+        assert.equal(recovered.status,201);
+        const final=await request(v3,first);assert.equal(final.status,200);
+        assert.deepEqual(final.json.foreignTransferRecords,baseExport.json.foreignTransferRecords);
+        assert.deepEqual(final.json.foreignAccountProjections,baseExport.json.foreignAccountProjections);
       }
       assert.deepEqual(await migrate(pool),[]);
       assert.deepEqual(await migrationNames(),names);

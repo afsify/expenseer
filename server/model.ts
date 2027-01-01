@@ -5,6 +5,7 @@ import { parseRupees } from '../shared/money.ts';
 import { inTransaction } from './db.ts';
 import { conflict, missing } from './error.ts';
 import { sha256 } from './security.ts';
+import { requireLegacyMutationCurrencyAdmission } from './m4/legacy-mutation-admission.ts';
 
 export type Reader = Pool | PoolClient;
 export type Scope = { workspaceId: string; userId: string };
@@ -30,6 +31,7 @@ export async function runCommand<T>(pool: Pool, command: Command, execute: (clie
       return existing.response;
     }
     const result = await execute(client);
+    await requireLegacyMutationCurrencyAdmission(client,scope);
     const snapshot = JSON.stringify(result);
     await client.query(`UPDATE idempotency_keys SET response = $5
       WHERE workspace_id = $1 AND user_id = $2 AND operation = $3 AND key = $4`, [...identity, snapshot]);

@@ -1,0 +1,164 @@
+# Gated manual foreign pair record HTTP rehearsal; disposable PG only.
+name: Expenseer M4 cross-writer currency export admission
+on:
+  push:
+    branches:
+      - m4-currency-ledger-admission-qualification
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    if: github.ref_type == 'branch' && github.ref_name == 'm4-currency-ledger-admission-qualification'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.23.5'
+      - name: Verify exact isolated source and check types and lint
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(node --version)" = v22.23.5
+          test "$(id -u)" -ne 0
+          test ! -e .env && test ! -L .env
+          printf '%s  %s\n' '2726d1942b70c91ae27216ab4b6e371ab61c21c67443bb30b2aac6af4d64ac4b' docs/M4_FOREIGN_CURRENCY_RELEASE.md | sha256sum --check --status
+          printf '%s  %s\n' '71a0e6b470e98fd8e68fea771b06c87c19aaea9431d8ec248b31a3c7fb4da7ad' server/app.ts | sha256sum --check --status
+          printf '%s  %s\n' '734c7aa5c32a2af0b711a238bfa7753f42801447197a1ac3fe851545d224956f' server/m4/legacy-mutation-admission.ts | sha256sum --check --status
+          printf '%s  %s\n' '843defd9390d9149c1e84aaeff2f2015af0bf044aa9fe7da3668b8a026f9c314' server/model.ts | sha256sum --check --status
+          printf '%s  %s\n' 'c9152db47440beb52f82b5526c4126f4a11c1a7eabeac39b62baab1b835b3132' tests/m2-integration.test.ts | sha256sum --check --status
+          printf '%s  %s\n' '32395ce9f0d4de186940c174cd48ac1c0f318f98af6ec1e51f8c311579e277a1' tests/m4-real-currency-transfer-api-postgres.test.ts | sha256sum --check --status
+          printf '%s  %s\n' 'b57edf75cc63be73e21423df0082a1124609967c8a549287954ef8afafee775a' web/api.ts | sha256sum --check --status
+          test "$(git hash-object server/start.ts)" = ea90a00ec6a1d7e5fb8712e247e1a5aebcee1ab8
+          test "$(git hash-object server/config.ts)" = 687f24c4558545e649bc28fea1ff4818ce1e352d
+          test "$(git hash-object server/m4/foreign-currency-accounts.ts)" = b39bb1dfbca70c8badee6001e98832ccc5a9f2aa
+          test "$(git hash-object server/m4/foreign-currency-transfers.ts)" = 410d51883611854590318bff743efdb13789f80b
+          test "$(git hash-object server/m4/personal-currency-export.ts)" = c1a6ae92be9a64d1e6d585f84cf30b5a8d48bf37
+          test "$(git hash-object server/m4/currency-export-guard.ts)" = 3d5c22b07c229c0d77687d5c60ba567f8d8748af
+          test "$(git hash-object server/m4/release/013_foreign_currency_accounts.down.sql)" = 0dc1183deb350e2d8a12b8c50827365acc4dab8d
+          test "$(git hash-object server/m4/release/013_foreign_currency_accounts.up.sql)" = 66d4fcb23b817b8b0514c5e14842e7810f1ac837
+          test "$(git hash-object server/m4/release/014_foreign_currency_transfers.down.sql)" = 5247b77c7d7f9351e52060de12f65b956e8e48b4
+          test "$(git hash-object server/m4/release/014_foreign_currency_transfers.up.sql)" = 0372e4d7b925017e982d9fadd179140c21a5b2f7
+          test "$(git hash-object server/m2/personal-export.ts)" = af288a38180d9febc8de86ca105370c4259649bd
+          test "$(git hash-object server/m3/personal-xlsx.ts)" = b01b7fda74e501607423669eb00efaddc9497cb4
+          test "$(git hash-object web/m4/RealCurrencyAccounts.tsx)" = 745c0a86247a9e1a6f1972e003ddb5d93d85f5c3
+          test "$(git hash-object web/m4/RealCurrencyTransfers.tsx)" = 5812c18d613508e2b192eaa2c65739a5fdce7fe9
+          test "$(git hash-object web/workspace.tsx)" = 877fce44b3a935daedc95a8424e239d3daf80f14
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run typecheck
+          npm run lint
+          npm test
+          node --experimental-test-isolation=none --test tests/m4-manual-fx.test.ts tests/money.test.ts tests/m2-personal-export.test.ts tests/m3-personal-xlsx.test.ts tests/m2-integration.test.ts
+      - name: Build verified PostgreSQL 17.12 in runner scratch space
+        id: pg_build
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential bison flex libreadline-dev zlib1g-dev libicu-dev libssl-dev pkg-config
+          pgroot=$(mktemp -d "$RUNNER_TEMP/expenseer-pg17.XXXXXXXX")
+          keep=0
+          cleanup_build() {
+            rc=$?
+            trap - EXIT
+            [[ "$pgroot" == "$RUNNER_TEMP"/expenseer-pg17.* && -d "$pgroot" && ! -L "$pgroot" ]] || exit 1
+            if (( keep )); then
+              rm -rf -- "$pgroot/postgresql-17.12" "$pgroot/postgresql-17.12.tar.bz2"
+            else
+              rm -rf -- "$pgroot"
+            fi
+            exit "$rc"
+          }
+          trap cleanup_build EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          archive="$pgroot/postgresql-17.12.tar.bz2"
+          curl --fail --silent --show-error --proto '=https' --output "$archive" https://ftp.postgresql.org/pub/source/v17.12/postgresql-17.12.tar.bz2
+          test "$(stat -c %s "$archive")" = 22292547
+          printf '%s  %s\n' '9cf136a703d8ee2f83465c43be4e9e8e7930c82b0bfba13be7e2537be769ac55' "$archive" | sha256sum --check --strict
+          tar -xjf "$archive" -C "$pgroot"
+          (
+            cd "$pgroot/postgresql-17.12"
+            ./configure --prefix="$pgroot/install" --with-ssl=openssl
+            make -j2
+            make -j2 install
+          )
+          bin="$pgroot/install/bin"
+          for tool in initdb pg_ctl pg_controldata postgres psql; do test -x "$bin/$tool"; done
+          test "$("$bin/postgres" --version)" = 'postgres (PostgreSQL) 17.12'
+          printf 'EXPENSEER_PG_BUILD_ROOT=%s\nEXPENSEER_PG_BIN=%s\n' "$pgroot" "$bin" >> "$GITHUB_ENV"
+          keep=1
+      - name: Qualify actual authenticated manual foreign pair API and v3 download on disposable PostgreSQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          bin="$EXPENSEER_PG_BIN"
+          test "$bin" = "$EXPENSEER_PG_BUILD_ROOT/install/bin"
+          test "$("$bin/postgres" --version)" = 'postgres (PostgreSQL) 17.12'
+          work=$(mktemp -d "$RUNNER_TEMP/expenseer-m4.XXXXXXXX")
+          db_started=0
+          cleanup() {
+            rc=$?
+            trap - EXIT
+            if (( db_started )) || [[ -f "$work/pg-data/postmaster.pid" ]]; then
+              if ! "$bin/pg_ctl" -D "$work/pg-data" -w -t 15 -m fast stop >/dev/null 2>&1; then
+                echo 'Owned PostgreSQL did not confirm shutdown'; exit 1
+              fi
+            fi
+            [[ "$work" == "$RUNNER_TEMP"/expenseer-m4.* && -d "$work" && ! -L "$work" ]] || exit 1
+            rm -rf -- "$work"
+            exit "$rc"
+          }
+          trap cleanup EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          test -z "$(ss -H -ltn "sport = :55432")"
+          test -z "$(ss -H -ltn "sport = :4173")"
+          secret() { node -e "process.stdout.write(require('node:crypto').randomBytes(24).toString('hex').toUpperCase())"; }
+          bootstrap=$(secret); dev=$(secret); test_db=$(secret)
+          printf '%s\n' "$bootstrap" > "$work/bootstrap"
+          "$bin/initdb" -D "$work/pg-data" --username=expenseer_ci_bootstrap --pwfile="$work/bootstrap" --auth=scram-sha-256 --encoding=UTF8 --locale=C >/dev/null
+          rm -- "$work/bootstrap"
+          identity=$(LC_ALL=C "$bin/pg_controldata" "$work/pg-data" | awk -F ': *' '/^Database system identifier:/ {print $2}')
+          [[ "$identity" =~ ^[1-9][0-9]+$ ]]
+          "$bin/pg_ctl" -D "$work/pg-data" -l "$work/postgres.log" -w -t 15 -o "-h 127.0.0.1 -p 55432 -c unix_socket_directories=''" start >/dev/null
+          db_started=1
+          observed=$(PGPASSWORD="$bootstrap" "$bin/psql" -XqAt -h 127.0.0.1 -p 55432 -U expenseer_ci_bootstrap -d postgres -c "SELECT system_identifier || '|' || current_setting('data_directory') || '|' || host(inet_server_addr()) FROM pg_control_system()")
+          test "$observed" = "$identity|$work/pg-data|127.0.0.1"
+          PGPASSWORD="$bootstrap" "$bin/psql" -Xq -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 55432 -U expenseer_ci_bootstrap -d postgres >"$work/provision.log" 2>&1 <<SQL
+          CREATE ROLE expenseer_dev LOGIN PASSWORD '$dev';
+          CREATE ROLE expenseer_test LOGIN PASSWORD '$test_db';
+          REVOKE CONNECT ON DATABASE postgres, template0, template1 FROM PUBLIC;
+          CREATE DATABASE expenseer_dev OWNER expenseer_dev ALLOW_CONNECTIONS false;
+          CREATE DATABASE expenseer_test OWNER expenseer_test ALLOW_CONNECTIONS false;
+          REVOKE CONNECT, TEMPORARY ON DATABASE expenseer_dev, expenseer_test FROM PUBLIC;
+          ALTER DATABASE expenseer_dev ALLOW_CONNECTIONS true;
+          ALTER DATABASE expenseer_test ALLOW_CONNECTIONS true;
+          SQL
+          unset bootstrap
+          state=$(PGPASSWORD="$test_db" "$bin/psql" -XqAt -h 127.0.0.1 -p 55432 -U expenseer_test -d expenseer_test -c "SELECT current_database() || '|' || current_user || '|' || has_database_privilege(current_user, 'expenseer_dev', 'CONNECT')")
+          test "$state" = 'expenseer_test|expenseer_test|false'
+          unset DATABASE_URL TEST_DATABASE_URL
+          if ! TEST_DATABASE_URL="postgres://expenseer_test:$test_db@127.0.0.1:55432/expenseer_test" EXPENSEER_CI_M4_REAL_CURRENCY_API=1 EXPENSEER_CI_M4_REAL_TRANSFER_API=1 EXPENSEER_CI_M4_V3_ACCOUNT_ADMISSION=1 node --experimental-test-isolation=none --test tests/m4-real-currency-transfer-api-postgres.test.ts >"$work/m4.log" 2>&1; then
+            grep -E '^# (tests|pass|fail|cancelled|skipped) [0-9]+$|^not ok [0-9]+ - real paired currency API requires owner' "$work/m4.log" || true
+            grep -E '^# M4_HTTP_TRANSPORT phase=(rehearsal|account-only|ordinary|hosted) cause=(ECONNRESET|ECONNREFUSED|EPIPE|UND_ERR_SOCKET|UND_ERR_CONNECT_TIMEOUT|unknown)$' "$work/m4.log" || true
+            grep -oE 'tests/m4-real-currency-transfer-api-postgres\.test\.ts:[0-9]+:[0-9]+' "$work/m4.log" | head -n 5 || true
+            exit 1
+          fi
+          for count in 'tests 1' 'pass 1' 'fail 0' 'cancelled 0' 'skipped 0'; do grep -Fxq "# $count" "$work/m4.log"; done
+          printf '%s\n' 'PASS currency-aware cross-writer admission, post-pair INR writes and exact category bound, idempotent rollback/replay, v2/v3 completeness, ordinary and hosted guards, INR-only unchanged'
+      - name: Remove runner PostgreSQL build and installation
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          root=${EXPENSEER_PG_BUILD_ROOT:-}
+          if [[ -n "$root" ]]; then
+            [[ "$root" == "$RUNNER_TEMP"/expenseer-pg17.* && -d "$root" && ! -L "$root" ]]
+            rm -rf -- "$root"
+          fi

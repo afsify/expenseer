@@ -104,6 +104,9 @@ function fixture(flags: { enableCsvImport?: boolean; enableCategoryReports?: boo
             events.push('archive');
             assert.deepEqual(args, [session.workspaceId, category.id, undefined, true]);
             return { rows: [{ ...category, archivedAt: '2026-06-16T00:00:00Z', version: 2 }] };
+          } else if (sql === "SELECT pg_catalog.to_regclass('public.foreign_currency_accounts') IS NOT NULL AS present") {
+            assert.deepEqual(args,[]);
+            return { rows: [{present:false}] }; // Ordinary 001-012 fixture; no prospective 013.
           } else if (sql.startsWith('UPDATE idempotency_keys')) {
             const record = keys.get(String(args[2]));
             assert.ok(record);
