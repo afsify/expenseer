@@ -36,6 +36,7 @@ test('real currency account API requires explicit readiness, authenticated owner
     const origin='http://127.0.0.1:4173';
     let server: Server | undefined;
     let ingress: string | undefined;
+    let phase: 'rehearsal'|'ordinary'|'hosted'='rehearsal';
     async function stop() {
       const current=server;
       if (!current) return;
@@ -44,6 +45,7 @@ test('real currency account API requires explicit readiness, authenticated owner
     }
     async function start(mode:'rehearsal'|'ordinary'|'hosted') {
       await stop();
+      phase=mode;
       ingress=mode==='hosted'?randomUUID():undefined;
       const app=createApp({pool,origin,localTest:true,enablePersonalCsv:true,enableCategoryReports:true,
         ...(mode==='ordinary'?{}:{realCurrencyReleaseFixture:'synthetic-only'}),hostedIngressToken:ingress});
@@ -55,12 +57,24 @@ test('real currency account API requires explicit readiness, authenticated owner
     type Actor={cookie:string;csrf:string;scope:Scope};
     async function request(path:string, actor?:Actor, method='GET', body?:unknown,
         extra:Record<string,string>={}) {
-      const response=await fetch(origin+'/api/v1'+path,{method,headers:{
-        ...(actor?{'Cookie':actor.cookie,'X-CSRF-Token':actor.csrf}:{}),
-        ...(method==='GET'?{}:{'Origin':origin,'Content-Type':'application/json'}),
-        ...(ingress?{'X-Forwarded-Proto':'https','X-Expenseer-Ingress':ingress}:{}),...extra,
-      },...(body===undefined?{}:{body:JSON.stringify(body)})});
-      const raw=await response.text();
+      let response: Response, raw: string;
+      try {
+        // Each request owns its connection. Do not reuse a pooled socket after
+        // closing and reopening the in-process server on the same port.
+        response=await fetch(origin+'/api/v1'+path,{method,headers:{
+          ...(actor?{'Cookie':actor.cookie,'X-CSRF-Token':actor.csrf}:{}),
+          ...(method==='GET'?{}:{'Origin':origin,'Content-Type':'application/json'}),
+          ...(ingress?{'X-Forwarded-Proto':'https','X-Expenseer-Ingress':ingress}:{}),...extra,
+          'Connection':'close',
+        },...(body===undefined?{}:{body:JSON.stringify(body)})});
+        raw=await response.text();
+      } catch (error) {
+        const cause=error instanceof Error?error.cause:undefined;
+        const code=cause instanceof Error && 'code' in cause?cause.code:undefined;
+        const known=['ECONNRESET','ECONNREFUSED','EPIPE','UND_ERR_SOCKET','UND_ERR_CONNECT_TIMEOUT'];
+        const safe=typeof code==='string'&&known.includes(code)?code:'unknown';
+        throw new Error('M4_HTTP_TRANSPORT phase='+phase+' cause='+safe);
+      }
       return {status:response.status,headers:response.headers,raw,
         json:response.headers.get('content-type')?.startsWith('application/json')?JSON.parse(raw):undefined};
     }
