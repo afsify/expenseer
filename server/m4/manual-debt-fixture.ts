@@ -12,6 +12,8 @@ const amount=z.string().max(17).refine(value=>{try{return !value.startsWith('-')
 const scopeInput=z.strictObject({workspaceId:id,userId:id});
 const debtInput=z.strictObject({id,label:z.string().trim().min(1).max(80).refine(value=>[...value].every(c=>c.codePointAt(0)!>=32&&c.codePointAt(0)!==127)),openingDate:date,openingPrincipal:amount});
 const repaymentInput=z.strictObject({id,debtId:id,date,principal:amount,interestAndFees:amount});
+export const manualDebtOpeningBody=debtInput.omit({id:true}).extend({confirm:z.literal(true)});
+export const manualDebtRepaymentBody=repaymentInput.omit({id:true}).extend({confirm:z.literal(true)});
 type Debt={id:string;label:string;openingDate:string;openingPrincipalPaise:string};
 type Repayment={id:string;debtId:string;date:string;principalPaise:string;interestAndFeesPaise:string};
 const debtFields='id,label,opening_date::text AS "openingDate",opening_principal_paise::text AS "openingPrincipalPaise"';
@@ -20,13 +22,15 @@ const maxDebts=100,maxRepayments=1000,maxBytes=2*1024*1024;
 function unavailable():never {throw new HttpError(422,'debt_fixture_unavailable','A complete manual debt fixture snapshot is unavailable.');}
 function requireProcess(){
   if(process.env.CI!=='true'||process.env.GITHUB_ACTIONS!=='true'||process.env.GITHUB_REF_TYPE!=='branch'
-    ||process.env.GITHUB_REF!=='refs/heads/m4-manual-debt-storage-qualification'||process.env.EXPENSEER_CI_M4_DEBT_FIXTURE!=='1'
+    ||!['refs/heads/m4-manual-debt-storage-qualification','refs/heads/m4-manual-debt-api-qualification'].includes(process.env.GITHUB_REF??'')
+    ||process.env.EXPENSEER_CI_M4_DEBT_FIXTURE!=='1'
     ||process.platform!=='linux'||process.getuid?.()===0) throw new Error('Manual debt fixture unavailable.');
 }
 async function requireDatabase(client:PoolClient){
   const identity=await client.query(`SELECT 1 WHERE current_database()='expenseer_test' AND current_user='expenseer_test'
     AND session_user=current_user AND inet_server_addr()=inet '127.0.0.1' AND inet_server_port()=55432
-    AND NOT has_database_privilege(current_user,'expenseer_dev','CONNECT') AND NOT (SELECT rolsuper FROM pg_roles WHERE rolname=current_user)`);
+    AND NOT has_database_privilege(current_user,'expenseer_dev','CONNECT')
+    AND EXISTS(SELECT 1 FROM pg_catalog.pg_roles WHERE rolname=current_user AND NOT rolsuper AND NOT rolbypassrls AND NOT rolcreatedb AND NOT rolcreaterole)`);
   if(identity.rowCount!==1) throw new Error('Manual debt fixture unavailable.');
 }
 async function snapshot(client:PoolClient,scope:Scope){
@@ -53,8 +57,8 @@ async function snapshot(client:PoolClient,scope:Scope){
     return {document,body};
   }catch{unavailable();}
 }
-/** Synthetic storage only, no route/startup/provisioner grants. Full isolated fixture export, never an app backup.
- * Server-authenticated scope remains a prerequisite for future real use. The DB role is test owner, not a production runtime. */
+/** Synthetic storage only, no ordinary startup/provisioner grants. Full isolated fixture export, never an app backup.
+ * Only the explicitly gated synthetic auth/HTTP rehearsal may call this service. No production runtime grants. */
 export function manualDebtFixture(pool:Pool){
   requireProcess();
   async function scoped<T>(raw:Scope,readOnly:boolean,run:(client:PoolClient,scope:Scope)=>Promise<T>){
@@ -69,10 +73,21 @@ export function manualDebtFixture(pool:Pool){
         AND NOT EXISTS(SELECT 1 FROM public.operational_admins a WHERE a.user_id=m.user_id)`
         +(readOnly?'':' FOR SHARE OF m,u,s'),[scope.workspaceId,scope.userId]);
       if(allowed.rowCount!==1) missing('Manual debt fixture');
+      const exists=await client.query("SELECT 1 WHERE pg_catalog.to_regclass('expenseer_debt_fixture.debts') IS NOT NULL AND pg_catalog.to_regclass('expenseer_debt_fixture.repayments') IS NOT NULL");
+      if(exists.rowCount!==1) missing('Manual debt fixture');
       return run(client,scope);
     },readOnly);
   }
   return {
+    async status(raw:Scope){
+      try{return await scoped(raw,true,async(client,scope)=>{
+        const {rows}=await client.query<{records:boolean}>(`SELECT EXISTS(SELECT 1 FROM expenseer_debt_fixture.debts WHERE workspace_id=$1)
+          OR EXISTS(SELECT 1 FROM expenseer_debt_fixture.repayments WHERE workspace_id=$1) AS records`,[scope.workspaceId]);
+        if(rows.length!==1||typeof rows[0].records!=='boolean') unavailable();
+        return {hasRecords:rows[0].records};
+      });}catch(error){if(error instanceof HttpError&&error.status===404)return null;throw error;}
+    },
+    overview(raw:Scope){return scoped(raw,true,async(client,scope)=>(await snapshot(client,scope)).document);},
     create(raw:Scope,input:unknown){
       const item=check(debtInput,input); const principal=parseRupees(item.openingPrincipal);
       if(principal===0n) throw new HttpError(400,'invalid_input','Opening principal must be positive.');
