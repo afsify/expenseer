@@ -5,7 +5,7 @@ import { database } from '../server/db.ts';
 
 // This entry point is never used by normal or hosted startup.
 if (process.env.CI !== 'true' || process.env.GITHUB_ACTIONS !== 'true'
-    || process.env.GITHUB_REF !== 'refs/heads/m3-expense-category-split-budget-qualification'
+    || process.env.GITHUB_REF !== 'refs/heads/m3-personal-xlsx-qualification'
     || process.env.GITHUB_REF_TYPE !== 'branch' || process.platform !== 'linux' || process.getuid?.() === 0
     || (process.env.EXPENSEER_MODE !== undefined && process.env.EXPENSEER_MODE !== 'local')
     || process.env.NODE_ENV !== 'development' || process.env.EXPENSEER_LOCAL_TEST !== '1') {

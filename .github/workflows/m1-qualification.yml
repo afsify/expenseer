@@ -4,12 +4,12 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - m3-expense-category-split-budget-qualification
+      - m3-personal-xlsx-qualification
 permissions:
   contents: read
 jobs:
   synthetic:
-    if: github.ref_type == 'branch' && github.ref_name == 'm3-expense-category-split-budget-qualification'
+    if: github.ref_type == 'branch' && github.ref_name == 'm3-personal-xlsx-qualification'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -48,8 +48,10 @@ jobs:
           test "$(node --version)" = v22.23.5
           test "$(id -u)" -ne 0
           test ! -e .env && test ! -L .env
-          printf '%s  %s\n' '54460416e689d484bf71a6d401c688499490fd0e32a6b4a13cb91b36944f2446' ci/authenticated-browser-linux-ci.mjs | sha256sum --check --status
-          printf '%s  %s\n' 'a1084096b277a040fb84d92789c9059f0bb5878b830925ddad2c11cb84fb5f76' ci/synthetic-split-browser-start.ts | sha256sum --check --status
+          printf '%s  %s\n' '1232a20a53514f5d3c93fc2ddacd2565c9ea96514000fefcc56cffefb25f3bfc' ci/authenticated-browser-linux-ci.mjs | sha256sum --check --status
+          printf '%s  %s\n' '61f10435d9509b6a5f946d0e025f837e18a029234e95573f15323667a573a331' ci/synthetic-split-browser-start.ts | sha256sum --check --status
+          printf '%s  %s\n' '7f11c5f4f60f5859587e74c8be45f9f5a830f01a9ac3869a974e07a4c975cb31' ci/check-personal-xlsx.py | sha256sum --check --status
+          command -v python3 >/dev/null
           browser=$(command -v google-chrome)
           test -x "$(realpath "$browser")"
       - name: Install locked dependencies and check assembled M1 through M3 source
@@ -60,6 +62,7 @@ jobs:
           npm ci --no-audit --no-fund
           npm test
           node --experimental-test-isolation=none --test tests/m2-personal-export.test.ts
+          node --experimental-test-isolation=none --test tests/m3-personal-xlsx.test.ts
           node --experimental-test-isolation=none --test tests/m2-csv-format.test.ts tests/m2-csv-resolve.test.ts tests/m2-csv-duplicates.test.ts tests/m2-csv-plan.test.ts tests/m2-csv-review-controller.test.ts tests/m2-category-report.test.ts tests/m2-reconciliation.test.ts tests/m2-integration.test.ts tests/m2-reconciliation-api.test.ts tests/m2-reconciliation-ui.test.ts
           node --experimental-test-isolation=none --test tests/m3-budgets.test.ts
           node --experimental-test-isolation=none --test tests/m3-goals.test.ts

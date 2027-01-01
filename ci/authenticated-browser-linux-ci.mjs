@@ -1,6 +1,6 @@
 
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { readFile, mkdtemp, realpath, access, stat, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -1184,6 +1184,51 @@ try {
   assert.equal(fixture.source.amountPaise,'203');
   assert.deepEqual(fixture.split,{version:2,editable:true,allocations:fixture.expectedAllocations});
   assert.deepEqual(fixture.splitReceipt,{version:2,changed:true,allocations:fixture.expectedAllocations});
+  current='M3 fictional ledger workbook UI';
+  await nav('/app/preferences','Settings');
+  await evaluate(()=>{
+   const clickLink=HTMLAnchorElement.prototype.click;
+   const upstream=window.fetch.bind(window);
+   window.xlsxDownload=null;
+   window.xlsxLink=null;
+   window.fetch=async(resource,options)=>{
+    const response=await upstream(resource,options);
+    if(resource==='/api/v1/exports/personal.xlsx'){
+     const bytes=new Uint8Array(await response.clone().arrayBuffer());
+     let binary='';
+     for(let i=0;i<bytes.length;i+=8192) binary+=String.fromCharCode(...bytes.subarray(i,i+8192));
+     window.xlsxDownload={status:response.status, mime:response.headers.get('content-type'),
+      disposition:response.headers.get('content-disposition'), cache:response.headers.get('cache-control'), base64:btoa(binary)};
+    }
+    return response;
+   };
+   HTMLAnchorElement.prototype.click=function(){
+    if(this.download==='expenseer-personal.xlsx'&&this.href.startsWith('blob:')){
+     window.xlsxLink={filename:this.download,blob:true};
+     return;
+    }
+    return clickLink.call(this);
+   };
+  });
+  await button('Download personal XLSX');
+  await check(()=>document.querySelector('section[aria-label="Personal XLSX export"]')?.innerText.includes('Personal XLSX download started.'),
+   'ledger workbook download initiated');
+  const workbook=await evaluate(()=>({response:window.xlsxDownload,link:window.xlsxLink}));
+  assert.deepEqual(workbook.link,{filename:'expenseer-personal.xlsx',blob:true});
+  assert.equal(workbook.response.status,200);
+  assert.equal(workbook.response.mime,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  assert.equal(workbook.response.disposition,'attachment; filename="expenseer-personal.xlsx"');
+  assert.equal(workbook.response.cache,'private, no-store');
+  const decoded=spawnSync('python3',['ci/check-personal-xlsx.py'],{
+   input:Buffer.from(workbook.response.base64,'base64'),encoding:'utf8',maxBuffer:48*1024*1024});
+  assert.equal(decoded.status,0,'Independent browser workbook validation failed');
+  const ledger=JSON.parse(decoded.stdout);
+  assert.equal(ledger.Accounts.some(row=>row[0]===fixture.source.accountId&&row[1]==='Smoke Cash'),true);
+  assert.equal(ledger.Categories.some(row=>row[0]===fixture.source.categoryId&&row[1]==='Fictional split clone category A'),true);
+  assert.deepEqual(ledger.Transactions.filter(row=>row[0]===fixture.source.id),[[fixture.source.id,'expense','INR',
+   fixture.source.accountId,'',fixture.source.categoryId,'2.03',fixture.source.occurredAt,'',fixture.source.notes]]);
+  assert.equal(await evaluate(async()=> (await fetch('/api/v1/exports/personal.xlsx?month=2026-06')).status),400);
+  pass('fictional owner ledger workbook requested via actual Settings download action, independent ZIP and XML checked, exact row once');
   const sourceId=fixture.source.id;
   const sourcePath='/api/v1/transactions/'+sourceId+'/fixture-clone';
   await evaluate(path=>{
@@ -1900,6 +1945,23 @@ try {
 
   current='M3 split clone second fictional owner isolation';
   await signIn(input.otherEmail,input.otherPassword);
+  const foreignWorkbook=await evaluate(async()=>{
+   const response=await fetch('/api/v1/exports/personal.xlsx');
+   const bytes=new Uint8Array(await response.arrayBuffer());
+   let binary='';
+   for(let i=0;i<bytes.length;i+=8192) binary+=String.fromCharCode(...bytes.subarray(i,i+8192));
+   return {status:response.status,base64:btoa(binary)};
+  });
+  assert.equal(foreignWorkbook.status,200);
+  const foreignDecoded=spawnSync('python3',['ci/check-personal-xlsx.py'],{
+   input:Buffer.from(foreignWorkbook.base64,'base64'),encoding:'utf8',maxBuffer:48*1024*1024});
+  assert.equal(foreignDecoded.status,0,'Independent second owner workbook validation failed');
+  const foreignLedger=JSON.parse(foreignDecoded.stdout);
+  assert.equal(foreignLedger.Accounts.some(row=>row[1]==='Smoke Cash'),true);
+  assert.equal(foreignLedger.Accounts.some(row=>row[0]===fixture.source.accountId),false);
+  assert.equal(foreignLedger.Categories.some(row=>row[0]===fixture.source.categoryId),false);
+  assert.equal(foreignLedger.Transactions.some(row=>[sourceId,result.id].includes(row[0])),false);
+  pass('second fictional owner workbook contains only own ledger references');
   const foreignReport=await evaluate(async range=>{
    const response=await fetch('/api/v1/reports/categories?'+new URLSearchParams(range));
    if(response.status!==200) throw new Error('Missing second synthetic owner report');
@@ -1966,6 +2028,12 @@ try {
   await month();
   await metric('₹180.00','₹30.00');
   await nav('/app/preferences','Settings');
+  assert.deepEqual(await evaluate(async()=>{
+   const identity=await (await fetch('/api/v1/auth/me')).json();
+   return [Boolean(identity.features?.personalXlsx),(await fetch('/api/v1/exports/personal.xlsx')).status,
+    document.querySelector('section[aria-label="Personal XLSX export"]')===null];
+  }),[false,404,true]);
+  pass('ordinary restart has no workbook capability, route or button');
   assert.equal(await evaluate(()=>document.querySelector('.preferences input[type=checkbox]')?.checked),true);
   await nav('/app/accounts','Accounts');
   await check(()=>document.querySelector('.account-row')&&[...document.querySelectorAll('.account-row')].some(e=>e.textContent.includes('Dormant')&&e.textContent.includes('Archived')),'archived account restored to view');

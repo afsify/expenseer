@@ -20,6 +20,7 @@ import { readCategoryReport } from './m2/category-query.ts';
 import { readReportingExclusion, reportingExclusionInput, setReportingExclusion } from './m2/reporting-exclusions.ts';
 import { readStatementComparison } from './m2/reconciliation-query.ts';
 import { readPersonalCsv } from './m2/personal-export.ts';
+import { personalXlsxMime, readPersonalXlsx } from './m3/personal-xlsx.ts';
 import { assignmentInput, createLabel, labelInput, readTransactionLabels, setTransactionLabel } from './m2/labels.ts';
 import { budgetInput, budgetQuery, readBudgets, saveBudget } from './m3/budgets.ts';
 import { archiveGoal, createGoal, goalArchive, goalEdit, goalInput, readGoals, updateGoal } from './m3/goals.ts';
@@ -185,11 +186,12 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
     res.json({ reset: true });
   });
 
-  auth.get('/me', authenticated, (_req, res: Res) => {
+  auth.get('/me', authenticated, (req, res: Res) => {
     const { name, workspaceId, workspaceName, plan, showArchivedAccounts, csrfToken, isAdmin } = res.locals.session!;
     const features = {
       ...(!hosted && enableReconciliation && workspaceId && !isAdmin && plan === 'free' ? { reconciliation: true } : {}),
       ...(!hosted && enablePersonalCsv && workspaceId && !isAdmin && plan === 'free' ? { personalCsv: true } : {}),
+      ...(protectFixtureSplits && req.socket.remoteAddress === '127.0.0.1' && workspaceId && !isAdmin && plan === 'free' ? { personalXlsx: true } : {}),
       ...(!hosted && enableLabels && workspaceId && !isAdmin && plan === 'free' ? { labels: true } : {}),
       ...(!hosted && enableBudgets && workspaceId && !isAdmin && plan === 'free' ? { budgets: true } : {}),
       ...(!hosted && localTest && enableGoals && workspaceId && !isAdmin && plan === 'free' ? { goals: true } : {}),
@@ -335,6 +337,13 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
       }
       next();
     };
+
+    privateApi.get('/exports/personal.xlsx', syntheticSplitOwner, async (req, res: Res) => {
+      if (Object.keys(req.query).length) throw new HttpError(400, 'invalid_input', 'Personal XLSX export accepts no filters.');
+      const workbook = await readPersonalXlsx(pool, scope(res));
+      res.set({ 'Cache-Control': 'private, no-store', 'Content-Type': personalXlsxMime,
+        'Content-Disposition': 'attachment; filename="expenseer-personal.xlsx"' }).send(workbook);
+    });
 
     privateApi.get('/exports/split-history-v1.json', syntheticSplitOwner, async (req, res: Res) => {
       const page = await readSplitHistoryExport(pool, scope(res), schema.historyFilters(req.query));
