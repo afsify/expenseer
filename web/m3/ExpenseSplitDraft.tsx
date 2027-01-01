@@ -8,8 +8,8 @@ import type { DraftCategory, DraftLine } from './split-allocation-draft.ts';
 type Row = DraftLine & { id: number };
 type CategoryResult = { attempt: number; data?: DraftCategory[]; error?: string };
 
-export function ExpenseSplitDraft({ expense, allocations, version, cancel }: {
-  expense: SplitExpense; allocations: readonly SplitAllocation[]; version: number; cancel: () => void;
+export function ExpenseSplitDraft({ expense, allocations, version, cancel, save, busy }: {
+  expense: SplitExpense; allocations: readonly SplitAllocation[]; version: number; cancel: () => void; save: (allocations: readonly SplitAllocation[]) => void; busy: boolean;
 }) {
   const [rows, setRows] = useState<Row[]>(() => initialSplitDraft(allocations).map((row, index) => ({ ...row, id: index + 1 })));
   const nextId = useRef(rows.length + 1);
@@ -48,14 +48,14 @@ export function ExpenseSplitDraft({ expense, allocations, version, cancel }: {
   }
 
   return <div className="field-stack" aria-label="Category split draft">
-    <p>Draft preview only · Version {version}. You can check allocations and cancel; this preview cannot save financial changes.</p>
+    <p>Draft preview · Version {version}. Review all allocations before saving.</p>
     {!categories ? <Status error={current?.error} retry={() => setAttempt(value => value + 1)} pending="Loading available categories…" />
       : <>
         {activeCount < 2 && <p role="status">At least two active expense categories are required for a valid split draft.</p>}
         {rows.map((row, index) => {
           const selected = new Set(rows.filter(other => other.id !== row.id).map(other => other.categoryId.toLowerCase()));
           const currentCategory = categories.find(category => category.id === row.categoryId);
-          return <fieldset className="field-stack" key={row.id}>
+          return <fieldset className="field-stack" key={row.id} disabled={busy}>
             <legend>Allocation {index + 1}</legend>
             <div className="form-columns">
               <label>Category {index + 1}<select value={row.categoryId} onChange={event => change(row.id, { categoryId: event.target.value })}>
@@ -72,7 +72,7 @@ export function ExpenseSplitDraft({ expense, allocations, version, cancel }: {
               disabled={rows.length <= 2} onClick={() => removeLine(row.id)}>Remove allocation</button>
           </fieldset>;
         })}
-        <button type="button" className="button secondary" disabled={rows.length >= 8} onClick={addLine}>Add allocation</button>
+        <button type="button" className="button secondary" disabled={busy || rows.length >= 8} onClick={addLine}>Add allocation</button>
         <div className="field-stack" aria-label="Split draft validation">
           <p>Expense total: <Money value={expense.amountPaise} /></p>
           {remaining === undefined || remaining === null ? <p>Remaining: enter valid amounts first.</p>
@@ -80,6 +80,8 @@ export function ExpenseSplitDraft({ expense, allocations, version, cancel }: {
           <p role="status">{review?.message}</p>
         </div>
       </>}
-    <button type="button" className="button secondary" onClick={cancel}>Cancel split draft</button>
+    <button type="button" className="button primary" disabled={busy || review?.valid !== true}
+      onClick={() => { if (review?.valid === true) save(review.allocations); }}>Save category split</button>
+    <button type="button" className="button secondary" disabled={busy} onClick={cancel}>Cancel split draft</button>
   </div>;
 }

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ApiError } from '../shared/contracts.ts';
 import { createPostingAttempts, PostingRejected } from './posting-attempts.ts';
+import { createSplitAttempts, SplitRejected } from './m3/split-mutation-attempts.ts';
 
 export class RequestFailure extends Error {
   readonly status: number;
@@ -13,7 +14,7 @@ export class RequestFailure extends Error {
   }
 }
 
-type Options = { method?: 'POST' | 'PATCH'; body?: unknown; csrf?: string; key?: string; signal?: AbortSignal; expectedStatus?: number };
+type Options = { method?: 'POST' | 'PATCH' | 'PUT' | 'DELETE'; body?: unknown; csrf?: string; key?: string; signal?: AbortSignal; expectedStatus?: number };
 
 export async function api<T>(path: string, options: Options = {}): Promise<T> {
   const headers = new Headers({ Accept: 'application/json' });
@@ -65,6 +66,24 @@ export function postingSession(csrf: string) {
           && (postingRejections.has(error.code)
             || (fixtureClone && error.status === 409 && fixtureCloneRejections.has(error.code)))) {
         throw new PostingRejected(error.message);
+      }
+      throw new Error(errorMessage(error), { cause: error });
+    }
+  });
+}
+
+const splitRejections = new Set(['invalid_input', 'invalid_json', 'origin_denied', 'csrf_denied', 'sign_in_required',
+  'workspace_required', 'not_found', 'stale_version', 'invalid_expense', 'invalid_allocations',
+  'duplicate_category', 'unavailable_category', 'amount_mismatch', 'expense_split_version_limit']);
+
+export function splitMutationSession(csrf: string) {
+  return createSplitAttempts(csrf, async ({ id, method, body, key }, csrfToken, signal) => {
+    try {
+      return await api<unknown>('/transactions/' + id + '/expense-category-split',
+        { method, body, key, csrf: csrfToken, signal, expectedStatus: 200 });
+    } catch (error) {
+      if (error instanceof RequestFailure && error.status >= 400 && error.status < 500 && splitRejections.has(error.code)) {
+        throw new SplitRejected(error.message);
       }
       throw new Error(errorMessage(error), { cause: error });
     }

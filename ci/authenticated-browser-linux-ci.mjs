@@ -1313,6 +1313,8 @@ try {
    window.splitPanelRequests=[];
    window.splitDraftMutations=[];
    window.splitPanelMode='normal';
+   window.splitMutationWrites=[];
+   window.splitMutationLoseNext=false;
    window.fetch=async(resource,options)=>{
     const method=options?.method??'GET';
     if(typeof resource==='string'&&resource.startsWith('/api/v1/')&&method!=='GET') {
@@ -1321,6 +1323,15 @@ try {
     if(typeof resource==='string'&&/\/expense-category-split$/.test(resource)){
      window.splitPanelRequests.push({path:resource,method});
      const response=await upstream(resource,options);
+     if(resource===path&&['PUT','DELETE'].includes(method)){
+      const body=await response.clone().json();
+      window.splitMutationWrites.push({method,status:response.status,key:new Headers(options.headers).get('Idempotency-Key'),
+       request:JSON.parse(options.body),receipt:body});
+      if(response.status===200&&window.splitMutationLoseNext){
+       window.splitMutationLoseNext=false;
+       throw new TypeError('Fictional split response lost after commit');
+      }
+     }
      if(resource===path&&method==='GET'&&response.status===200&&window.splitPanelMode!=='normal'){
       const body=await response.clone().json();
       if(window.splitPanelMode==='stale') return Response.json({...body,version:body.version+1});
@@ -1380,7 +1391,7 @@ try {
    'Version '+version+' · '+(editable?'Eligible for editing':'Read only (voided expense)'),rows.length);
    assert.deepEqual(await evaluate(panelRows,panelSelector),rows);
    assert.deepEqual(await evaluate(selector=>[...document.querySelectorAll(selector+' button')].map(b=>b.innerText.trim()),panelSelector),
-    editable?['Edit split draft']:[]);
+    editable?(rows.length?['Edit split draft','Clear category split']:['Edit split draft']):[]);
   }
   await panelOpen(fixture.source.notes,false,sourceId);
   await panelExpected(2,true,[['Fictional split clone category A','₹1.03'],['Fictional split clone category B','₹1.00']]);
@@ -1433,9 +1444,9 @@ try {
    await check(selector=>document.querySelector(selector)?.getClientRects().length&&
     document.querySelector(selector)?.querySelectorAll('fieldset').length>=2,
     'visible editable split draft and available categories',draftSelector);
-   assert.equal(await evaluate(selector=>document.querySelector(selector).innerText.includes('Draft preview only'),draftSelector),true);
+   assert.equal(await evaluate(selector=>document.querySelector(selector).innerText.includes('Draft preview'),draftSelector),true);
    assert.deepEqual(await evaluate(selector=>[...document.querySelectorAll(selector+' button')].map(b=>b.innerText.trim())
-    .filter(text=>/save|apply|submit/i.test(text)),draftSelector),[]);
+    .filter(text=>/save|apply|submit/i.test(text)),draftSelector),['Save category split']);
    assert.equal(await evaluate(selector=>document.querySelector(selector+' form, '+selector+' [type="submit"]')===null,draftSelector),true);
   }
   async function draftMessage(value){
@@ -1468,6 +1479,7 @@ try {
   const lowered=originalAmount==='1.03'?'1.02':'0.99';
   await fill(amountSelector,'1.001');
   await draftMessage('Enter rupees with up to two decimal places on every line.');
+  assert.equal(await evaluate(selector=>[...document.querySelectorAll(selector+' button')].find(b=>b.innerText==='Save category split').disabled,draftSelector),true);
   await fill(amountSelector,'0');
   await draftMessage('Every allocation must be greater than zero.');
   await fill(amountSelector,nudged);
@@ -1552,7 +1564,91 @@ try {
   assert.deepEqual(await splitSnapshot(),committedBeforeDraft);
   assert.deepEqual(await evaluate(()=>window.splitDraftMutations),[]);
   assert.ok((await evaluate(()=>window.splitPanelRequests)).every(r=>r.method==='GET'));
-  pass('draft-only controls never submit any mutation; archived committed allocation stays intact');
+  pass('unsaved and cancelled draft controls never submit any mutation; archived committed allocation stays intact');
+
+  current='M3 split draft real stale version, explicit review and committed replay';
+  const unchanged=await splitSnapshot();
+  await panelOpen(fixture.source.notes,false,sourceId);
+  await draftOpen();
+  const stalePost=await evaluate(async source=>{
+   const identity=await (await fetch('/api/v1/auth/me')).json();
+   const response=await fetch('/api/v1/transactions/'+source.id,{method:'PATCH',
+    headers:{'Content-Type':'application/json','X-CSRF-Token':identity.csrfToken,'Idempotency-Key':crypto.randomUUID()},
+    body:JSON.stringify({version:source.version,transaction:{kind:'expense',accountId:source.accountId,
+     categoryId:source.categoryId,amount:'2.03',occurredAt:'2026-06-17T08:25:00Z',notes:source.notes}})});
+   return {status:response.status,body:await response.json()};
+  },unchanged.source);
+  assert.equal(stalePost.status,200);
+  assert.equal(stalePost.body.version,3);
+  await button('Save category split',draftSelector+' button');
+  await check(selector=>[...document.querySelectorAll(selector+' button')].some(b=>b.innerText.trim()==='Refresh transaction details'),
+   'stale mutation requires explicit refresh',panelSelector);
+  let writes=await evaluate(()=>window.splitMutationWrites);
+  assert.equal(writes.length,1);
+  assert.equal(writes[0].status,409);
+  assert.equal(writes[0].receipt.error.code,'stale_version');
+  assert.deepEqual((await splitSnapshot()).split,{version:3,editable:true,allocations:fixture.expectedAllocations});
+  await button('Refresh transaction details',panelSelector+' button');
+  await panelExpected(3,true,[['Fictional split clone category A','₹1.03'],['Fictional split clone category B','₹1.00']]);
+  await draftOpen();
+  const replacement=fixture.expectedAllocations.map(row=>({...row,amountPaise:row.amountPaise==='103'?'101':'102'}));
+  for(let index=0;index<2;index++){
+   await fill(draftSelector+' fieldset:nth-of-type('+(index+1)+') input',replacement[index].amountPaise==='101'?'1.01':'1.02');
+  }
+  await draftMessage('Draft totals match. No changes have been saved.');
+  assert.equal(await evaluate(selector=>[...document.querySelectorAll(selector+' button')].find(b=>b.innerText==='Save category split').disabled,draftSelector),false);
+  await evaluate(()=>{window.splitMutationLoseNext=true;});
+  await button('Save category split',draftSelector+' button');
+  await check(selector=>document.querySelector(selector+' [role="alert"]')?.innerText.includes('uncertain'),
+   'lost split commit retains unresolved attempt',panelSelector);
+  const committedSave=await splitSnapshot();
+  assert.deepEqual(committedSave.split,{version:4,editable:true,allocations:replacement});
+  assert.equal(committedSave.balance,unchanged.balance);
+  assert.deepEqual(committedSave.ids,unchanged.ids);
+  assert.equal(await evaluate(()=>[...document.querySelectorAll('dialog[open] button')].filter(b=>['Edit transaction','Void transaction','Clone as draft'].includes(b.innerText.trim())).every(b=>b.disabled)),true);
+  await panelClose();
+  await check(()=>document.querySelector('[aria-label="Pending category split"]')?.getClientRects().length,'unresolved split survives modal closure');
+  await panelOpen(fixture.source.notes,false,sourceId);
+  await button('Retry category split',panelSelector+' button');
+  const expectedRows=[['Fictional split clone category A','₹1.01'],['Fictional split clone category B','₹1.02']];
+  await panelExpected(4,true,expectedRows);
+  writes=await evaluate(()=>window.splitMutationWrites);
+  assert.equal(writes.length,3);
+  assert.deepEqual(writes[2],writes[1]);
+  assert.equal(writes[1].status,200);
+  assert.notEqual(writes[1].key,writes[0].key);
+  assert.deepEqual(writes[1].request,{version:3,allocations:replacement});
+  assert.deepEqual(await splitSnapshot(),committedSave);
+
+  current='M3 split clear cancel and committed replay, no duplicate allocation effects';
+  await button('Clear category split',panelSelector+' button');
+  await button('Cancel clear',panelSelector+' button');
+  assert.equal((await evaluate(()=>window.splitMutationWrites)).length,3);
+  await button('Clear category split',panelSelector+' button');
+  await evaluate(()=>{window.splitMutationLoseNext=true;});
+  await button('Confirm clear category split',panelSelector+' button');
+  await check(selector=>document.querySelector(selector+' [role="alert"]')?.innerText.includes('uncertain'),
+   'lost clear commit retains unresolved attempt',panelSelector);
+  const committedClear=await splitSnapshot();
+  assert.deepEqual(committedClear.split,{version:5,editable:true,allocations:[]});
+  assert.equal(committedClear.balance,unchanged.balance);
+  assert.deepEqual(committedClear.ids,unchanged.ids);
+  await panelClose();
+  await panelOpen(fixture.source.notes,false,sourceId);
+  await button('Retry category split',panelSelector+' button');
+  await panelExpected(5,true,[]);
+  writes=await evaluate(()=>window.splitMutationWrites);
+  assert.equal(writes.length,5);
+  assert.deepEqual(writes[4],writes[3]);
+  assert.equal(writes[3].method,'DELETE');
+  assert.equal(writes[3].status,200);
+  assert.deepEqual(writes[3].request,{version:4});
+  assert.notEqual(writes[3].key,writes[1].key);
+  assert.deepEqual(await splitSnapshot(),committedClear);
+  const copyState=await evaluate(async id=>await (await fetch('/api/v1/transactions/'+id+'/expense-category-split')).json(),result.id);
+  assert.deepEqual(copyState,cloned.state);
+  await panelClose();
+  pass('actual split replacement and clear survive committed response loss with same request key and body; balances and clone unchanged');
   await storage();
   await signOut();
   pass('split amount conflict is deterministic; committed lost response retries exact key and copies allocations exactly once');
@@ -1568,9 +1664,13 @@ try {
     headers:{'Content-Type':'application/json','X-CSRF-Token':identity.csrfToken,'Idempotency-Key':crypto.randomUUID()},
     body:JSON.stringify(body)});
    const history=await fetch('/api/v1/transactions?search='+encodeURIComponent(note));
-   return [responses.map(r=>r.status),foreignClone.status,history.status,(await history.json()).items];
+   const foreignMutations=await Promise.all(['PUT','DELETE'].map(method=>fetch('/api/v1/transactions/'+source+'/expense-category-split',{
+    method,headers:{'Content-Type':'application/json','X-CSRF-Token':identity.csrfToken,'Idempotency-Key':crypto.randomUUID()},
+    body:JSON.stringify(method==='PUT'?{version:5,allocations:[{categoryId:'aaaaaaaa-0000-4000-8000-000000000001',amountPaise:'103'},
+     {categoryId:'aaaaaaaa-0000-4000-8000-000000000002',amountPaise:'100'}]}:{version:5})})));
+   return [responses.map(r=>r.status),foreignClone.status,history.status,(await history.json()).items,foreignMutations.map(r=>r.status)];
   },sourceId,result.id,result.body,fixture.source.notes);
-  assert.deepEqual(isolation,[[404,404,404,404],404,200,[]]);
+  assert.deepEqual(isolation,[[404,404,404,404],404,200,[],[404,404]]);
   await nav('/app/transactions','Activity');
   await fill('input[name=search]',fixture.source.notes);
   await button('Apply filters');

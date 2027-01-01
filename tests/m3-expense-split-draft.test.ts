@@ -68,7 +68,7 @@ test('category read enforces exact IDs, names and archived metadata, excluding i
   }
 });
 
-test('draft interface is limited to a current editable preview and never sends a mutation', () => {
+test('draft interface is limited to a current editable preview with validated explicit submission', () => {
   const source = (path: string) => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
   const panel = source('web/m3/ExpenseSplitPanel.tsx');
   const draft = source('web/m3/ExpenseSplitDraft.tsx');
@@ -77,7 +77,9 @@ test('draft interface is limited to a current editable preview and never sends a
   assert.match(panel, /current\.data\.editable && <button[^>]*.*Edit split draft/);
   assert.match(draft, /api<unknown>\('\/categories', \{ signal: controller\.signal \}\)/);
   assert.match(draft, /return \(\) => controller\.abort\(\)/);
-  assert.match(draft, /Draft preview only/);
+  assert.match(draft, /Draft preview/);
+  assert.match(draft, /disabled=\{busy \|\| review\?\.valid !== true\}/);
+  assert.match(draft, /if \(review\?\.valid === true\) save\(review\.allocations\)/);
   assert.match(draft, /Cancel split draft/);
   assert.doesNotMatch(draft, /\bmethod\s*:|Idempotency-Key|localStorage|sessionStorage|indexedDB|type="submit"|<form\b/);
 });

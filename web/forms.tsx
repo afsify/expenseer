@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { CategorySuggestion } from './m3/CategorySuggestion.tsx';
 import { ReportingExclusion } from './m2/ReportingExclusion.tsx';
 import { ExpenseSplitPanel } from './m3/ExpenseSplitPanel.tsx';
+import type { SplitSnapshot, SubmitSplit } from './m3/split-mutation-attempts.ts';
 import type { FormEvent, ReactNode } from 'react';
 import { accountKinds, transactionKinds } from '../shared/contracts.ts';
 import type { Account, Category, Identity, Transaction, TransactionInput, TransactionKind } from '../shared/contracts.ts';
@@ -144,16 +145,18 @@ export function PostingForm({ item, draft, clone, submit, busy, onCreateAccount,
   </form>;
 }
 
-export function PostingDetail({ id, submit, busy, close, revision, labels, onClone, reportingCsrf, onReportingChanged }: {
+export function PostingDetail({ id, submit, busy, close, revision, labels, onClone, reportingCsrf, onReportingChanged, splitState, submitSplit, retrySplit, postingBlocked }: {
   id: string; submit: SubmitPosting; busy: boolean; close: () => void; revision?: number; labels?: ReactNode;
   onClone?: (draft: CloneDraft) => void;
   reportingCsrf?: string; onReportingChanged?: () => void;
+  splitState: SplitSnapshot; submitSplit: SubmitSplit; retrySplit: () => void; postingBlocked: boolean;
 }) {
   const result = useRequest<Transaction & { syntheticCloneSource?: true }>('/transactions/' + id, revision);
   const [error, setError] = useState('');
   const [view, setView] = useState<'detail' | 'edit' | 'void'>('detail');
   if (!result.data) return <Status error={result.error} retry={result.retry} />;
   const item = result.data;
+  const splitBlocked = splitState.busyId !== null || splitState.unresolved !== null;
   const cloned = onClone ? cloneTransactionDraft(item) : null;
   async function confirmVoid() {
     setError('');
@@ -178,18 +181,19 @@ export function PostingDetail({ id, submit, busy, close, revision, labels, onClo
       <dt>Date and time</dt><dd>{fullDate.format(new Date(item.occurredAt))} IST</dd>
       <dt>Notes</dt><dd>{item.notes || '—'}</dd><dt>Status</dt><dd>{item.voidedAt ? 'Voided' : 'Active'}</dd>
     </dl>
-    {labels}
+    {!splitBlocked && labels}
     {item.syntheticCloneSource === true && item.kind === 'expense' &&
-      <ExpenseSplitPanel key={id} item={item} revision={revision} refreshDetail={result.retry} />}
-    {reportingCsrf && onReportingChanged && !item.voidedAt && item.kind === 'expense' &&
+      <ExpenseSplitPanel key={id} item={item} revision={revision} refreshDetail={result.retry}
+        splitState={splitState} submit={submitSplit} retry={retrySplit} postingBusy={postingBlocked} />}
+    {!splitBlocked && reportingCsrf && onReportingChanged && !item.voidedAt && item.kind === 'expense' &&
       <ReportingExclusion key={id} id={id} csrf={reportingCsrf} revision={revision}
         changed={() => { result.retry(); onReportingChanged(); }} />}
     {!item.voidedAt && <div className="actions">
-      <button className="button primary" onClick={() => setView('edit')}>Edit transaction</button>
+      <button className="button primary" disabled={splitBlocked} onClick={() => setView('edit')}>Edit transaction</button>
       {onClone && cloned && <button type="button" className="button secondary" disabled={busy}
         onClick={() => onClone(cloned)}>Clone as draft</button>}
       {onClone && item.kind === 'transfer' && <p>Cloning is unavailable for transfers.</p>}
-      <button className="button secondary" onClick={() => setView('void')}>Void transaction</button>
+      <button className="button secondary" disabled={splitBlocked} onClick={() => setView('void')}>Void transaction</button>
     </div>}
   </div>;
 }

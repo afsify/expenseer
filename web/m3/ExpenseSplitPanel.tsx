@@ -4,6 +4,9 @@ import { MAX_PAISE } from '../../shared/money.ts';
 import { api, errorMessage } from '../api.ts';
 import { Money, Status } from '../widgets.tsx';
 import { ExpenseSplitDraft } from './ExpenseSplitDraft.tsx';
+import { replaceSplitRequest, clearSplitRequest } from './split-mutation-attempts.ts';
+import type { SplitSnapshot, SubmitSplit } from './split-mutation-attempts.ts';
+import type { SplitAllocation } from '../../shared/expense-category-splits.ts';
 
 type Allocation = { categoryId: string; amountPaise: string };
 type SplitState = { version: number; editable: boolean; allocations: Allocation[] };
@@ -63,13 +66,16 @@ function categoryLabels(value: unknown, allocations: readonly Allocation[]): Dis
   });
 }
 
-export function ExpenseSplitPanel({ item, revision = 0, refreshDetail }: {
+export function ExpenseSplitPanel({ item, revision = 0, refreshDetail, splitState: mutation, submit, retry, postingBusy }: {
   item: Pick<Transaction, 'id' | 'version' | 'amountPaise' | 'voidedAt'>; revision?: number; refreshDetail: () => void;
+  splitState: SplitSnapshot; submit: SubmitSplit; retry: () => void; postingBusy: boolean;
 }) {
   const { id, version: detailVersion, amountPaise, voidedAt } = item;
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<PanelResult>({ key: '' });
   const [draftKey, setDraftKey] = useState<string | null>(null);
+  const [clearKey, setClearKey] = useState<string | null>(null);
+  const [failure, setFailure] = useState<{ key: string; message: string } | null>(null);
   const key = JSON.stringify([id, detailVersion, amountPaise, voidedAt, revision, attempt]);
 
   useEffect(() => {
@@ -88,16 +94,36 @@ export function ExpenseSplitPanel({ item, revision = 0, refreshDetail }: {
   }, [id, detailVersion, amountPaise, voidedAt, key]);
 
   const current = result.key === key ? result : undefined;
+  const blocked = postingBusy || mutation.busyId !== null || mutation.unresolved !== null;
+  async function change(allocations?: readonly SplitAllocation[]) {
+    if (blocked || !current?.data?.editable || failure?.key === key) return;
+    const outcome = allocations
+      ? await submit(replaceSplitRequest(id, detailVersion, allocations))
+      : await submit(clearSplitRequest(id, detailVersion));
+    if (outcome.kind === 'rejected') {
+      setFailure({ key, message: outcome.message });
+      setDraftKey(null); setClearKey(null);
+    } else if (outcome.kind === 'confirmed' || outcome.kind === 'unresolved') {
+      setDraftKey(null); setClearKey(null);
+    }
+  }
   return <section className="field-stack" aria-label="Category split">
     <h3>Category split</h3>
-    {!current ? <Status pending="Loading category split…" />
+    {mutation.unresolved?.id === id ? <div className="field-stack">
+      <p role="alert">The category split result is uncertain. Retry the same request.</p>
+      <p>{mutation.unresolved.error}</p>
+      <button type="button" className="button secondary" disabled={mutation.busyId !== null} onClick={retry}>Retry category split</button>
+    </div> : failure?.key === key ? <div className="field-stack"><p role="alert">{failure.message}</p>
+      <button type="button" className="button secondary" onClick={() => { setFailure(null); setAttempt(value => value + 1); refreshDetail(); }}>Refresh transaction details</button></div>
+    : !current ? <Status pending="Loading category split…" />
       : current.error ? current.detailChanged
         ? <div className="field-stack"><p role="alert">{current.error}</p>
           <button type="button" className="button secondary" onClick={refreshDetail}>Refresh transaction details</button></div>
         : <Status error={current.error} retry={() => setAttempt(value => value + 1)} />
       : current.data && (draftKey === key && current.data.editable
         ? <ExpenseSplitDraft key={key} expense={{ kind: 'expense', amountPaise, voidedAt }}
-          allocations={current.data.allocations} version={current.data.version} cancel={() => setDraftKey(null)} />
+          allocations={current.data.allocations} version={current.data.version} cancel={() => setDraftKey(null)}
+          save={value => void change(value)} busy={blocked} />
         : <>
         <p>Version {current.data.version} · {current.data.editable ? 'Eligible for editing' : 'Read only (voided expense)'}</p>
         <p>Read-only preview</p>
@@ -107,7 +133,13 @@ export function ExpenseSplitPanel({ item, revision = 0, refreshDetail }: {
             <dd><Money value={allocation.amountPaise} /></dd>
           </div>)}
         </dl>}
-        {current.data.editable && <button type="button" className="button secondary" onClick={() => setDraftKey(key)}>Edit split draft</button>}
+        {current.data.editable && <button type="button" className="button secondary" disabled={blocked} onClick={() => setDraftKey(key)}>Edit split draft</button>}
+        {current.data.editable && current.data.allocations.length > 0 && (clearKey === key
+          ? <div className="field-stack"><p>Clear category split? This removes the allocations without changing the expense amount.</p>
+            <button type="button" className="button danger" disabled={blocked} onClick={() => void change()}>Confirm clear category split</button>
+            <button type="button" className="button secondary" disabled={blocked} onClick={() => setClearKey(null)}>Cancel clear</button>
+          </div>
+          : <button type="button" className="button secondary" disabled={blocked} onClick={() => setClearKey(key)}>Clear category split</button>)}
       </>)}
   </section>;
 }

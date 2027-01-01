@@ -3,11 +3,13 @@ import type { FormEvent } from 'react';
 import type { Account, Category, Dashboard, Identity, Page, Transaction } from '../shared/contracts.ts';
 import { transactionKinds } from '../shared/contracts.ts';
 import { currentIndiaMonth } from '../shared/money.ts';
-import { api, errorMessage, postingSession, RequestFailure, useRequest, useSubmission } from './api.ts';
+import { api, errorMessage, postingSession, splitMutationSession, RequestFailure, useRequest, useSubmission } from './api.ts';
 import { AccountForm, CategoryForm, PostingDetail, PostingForm } from './forms.tsx';
 import type { SubmitPosting } from './forms.tsx';
 import { emptyPostingSnapshot } from './posting-attempts.ts';
 import type { PostingAttempts } from './posting-attempts.ts';
+import { emptySplitSnapshot } from './m3/split-mutation-attempts.ts';
+import type { SplitAttempts, SubmitSplit } from './m3/split-mutation-attempts.ts';
 import { accountLabels, Brand, Empty, kindLabels, LedgerRows, Metrics, Modal, Money, Status } from './widgets.tsx';
 import { ImportReview } from './m2/ImportReview.tsx';
 import { importMenuItem, importSession } from './m2/import-navigation.ts';
@@ -48,6 +50,7 @@ type Select = (selection: Selection) => void;
 
 const noPostingSubscription = () => () => {};
 const noPostingSnapshot = () => emptyPostingSnapshot;
+const noSplitSnapshot = () => emptySplitSnapshot;
 
 function PostingRetries({ attempts, busy, retry }: {
   attempts: ReturnType<PostingAttempts['getSnapshot']>['unresolved']; busy: boolean; retry: (key: string) => void;
@@ -323,9 +326,10 @@ type WorkspaceIdentity = Identity & { features?: { reconciliation?: boolean; per
 export function Workspace({ enableCsvImport = false, enableCategoryReports = false, enableReconciliation = false }: {
   enableCsvImport?: boolean; enableCategoryReports?: boolean; enableReconciliation?: boolean;
 }) {
-  const [auth, setAuth] = useState<{ identity: WorkspaceIdentity; posting: PostingAttempts | null } | null>(null);
+  const [auth, setAuth] = useState<{ identity: WorkspaceIdentity; posting: PostingAttempts | null; splits: SplitAttempts | null } | null>(null);
   const identity = auth?.identity;
   const posting = auth?.posting;
+  const splits = auth?.splits;
   const [cloneSession, setCloneSession] = useState<PostingAttempts | null>(null);
   const [failure, setFailure] = useState('');
   const [logoutFailure, setLogoutFailure] = useState('');
@@ -336,7 +340,10 @@ export function Workspace({ enableCsvImport = false, enableCategoryReports = fal
   const { busy, unresolved } = useSyncExternalStore(posting?.subscribe ?? noPostingSubscription,
     posting?.getSnapshot ?? noPostingSnapshot);
 
+  const splitState = useSyncExternalStore(splits?.subscribe ?? noPostingSubscription, splits?.getSnapshot ?? noSplitSnapshot);
+  const splitBlocked = splitState.busyId !== null || splitState.unresolved !== null;
   useLayoutEffect(() => () => posting?.dispose(), [posting]);
+  useLayoutEffect(() => () => splits?.dispose(), [splits]);
 
   useEffect(() => {
     if (!posting || import.meta.env.VITE_EXPENSEER_M3_TRANSACTION_CLONE !== '1') return;
@@ -355,7 +362,7 @@ export function Workspace({ enableCsvImport = false, enableCategoryReports = fal
     api<WorkspaceIdentity>('/auth/me', { signal: cancel.signal }).then(
       value => {
         // Each authenticated workspace owns attempts bound to its server session's CSRF token.
-        if (!cancel.signal.aborted) setAuth({ identity: value, posting: value.isAdmin ? null : postingSession(value.csrfToken) });
+        if (!cancel.signal.aborted) setAuth({ identity: value, posting: value.isAdmin ? null : postingSession(value.csrfToken), splits: value.isAdmin ? null : splitMutationSession(value.csrfToken) });
       },
       error => {
         if (cancel.signal.aborted) return;
@@ -394,6 +401,7 @@ export function Workspace({ enableCsvImport = false, enableCategoryReports = fal
     try {
       await api('/auth/logout', { method: 'POST', csrf: identity.csrfToken });
       posting?.dispose();
+      splits?.dispose();
       setAuth(null);
       select(null);
       window.location.replace('/sign-in');
@@ -413,6 +421,7 @@ export function Workspace({ enableCsvImport = false, enableCategoryReports = fal
     select(current => current === selection ? null : current);
   }
   const submitPosting: SubmitPosting = async request => {
+    if (splits?.getSnapshot().busyId || splits?.getSnapshot().unresolved) return 'Resolve the pending category split first.';
     const outcome = await posting?.start(request, selection?.kind === 'add' && selection.separate);
     if (outcome?.kind === 'confirmed') postingSaved();
     if (outcome?.kind === 'unresolved' && selection?.kind === 'add' && selection.separate) {
@@ -423,7 +432,17 @@ export function Workspace({ enableCsvImport = false, enableCategoryReports = fal
   async function retryPosting(key: string) {
     if ((await posting?.retry(key))?.kind === 'confirmed') postingSaved();
   }
-  const retry = (key: string) => { void retryPosting(key); };
+  const retry = (key: string) => { if (!splitBlocked) void retryPosting(key); };
+  const submitSplit: SubmitSplit = async request => {
+    const postingState = posting?.getSnapshot();
+    if (!splits || selection?.kind !== 'transaction' || request.id !== selection.id || postingState?.busy || postingState?.unresolved.length) return { kind: 'ignored' };
+    const outcome = await splits.start(request);
+    if (outcome.kind === 'confirmed') changed();
+    return outcome;
+  };
+  async function retrySplit() {
+    if ((await splits?.retry())?.kind === 'confirmed') changed();
+  }
   const fixtureCloneAttemptPath = selection?.kind === 'add' && selection.clone?.fixtureSource
     ? '/transactions/' + selection.clone.fixtureSource.id + '/fixture-clone' : undefined;
   const modalAttempts = unresolved.filter(attempt => {
@@ -459,7 +478,12 @@ export function Workspace({ enableCsvImport = false, enableCategoryReports = fal
     </aside>
     <main id="workspace-main" className="workspace-main" tabIndex={-1}>
       {logoutFailure && <p role="alert" className="error-message">{logoutFailure}</p>}
-      {unresolved.length > 0 && <div className="panel"><PostingRetries attempts={unresolved} busy={busy} retry={retry} /></div>}
+      {unresolved.length > 0 && <div className="panel"><PostingRetries attempts={unresolved} busy={busy || splitBlocked} retry={retry} /></div>}
+      {splitState.unresolved && <div className="panel" aria-label="Pending category split">
+        <p role="alert">The category split result is uncertain. Retry the same request before making another transaction change. Reloading or signing out clears this retry state; check Activity before starting over.</p>
+        <p>{splitState.unresolved.error}</p>
+        <button className="button secondary" disabled={splitState.busyId !== null} onClick={() => void retrySplit()}>Retry category split</button>
+      </div>}
       {csvSession && <div hidden={active !== importMenuItem.path}>
         <div className="page-heading"><div><h1>CSV imports</h1>
           <p>Reloading or leaving this workspace clears the retry state. If an import outcome is unclear, check Activity before starting over.</p>
@@ -475,7 +499,7 @@ export function Workspace({ enableCsvImport = false, enableCategoryReports = fal
       {active === '/app/accounts' && <AccountPage identity={identity} revision={revision} select={select} />}
       {active === '/app/transactions' && <LedgerPage key={identity.csrfToken} revision={revision} select={select}
         savedFilterCsrf={identity.features?.savedHistoryFilters === true ? identity.csrfToken : undefined}
-        bulkExpenseCsrf={identity.features?.bulkExpenseCategory === true ? identity.csrfToken : undefined} refresh={changed} />}
+        bulkExpenseCsrf={!splitBlocked && identity.features?.bulkExpenseCategory === true ? identity.csrfToken : undefined} refresh={changed} />}
       {active === '/app/categories' && <CategoryPage identity={identity} revision={revision} select={select} changed={changed} />}
       {active === '/app/budgets' && identity.features?.budgets === true &&
         <Budgets key={identity.csrfToken} csrf={identity.csrfToken} revision={revision} />}
@@ -503,12 +527,13 @@ export function Workspace({ enableCsvImport = false, enableCategoryReports = fal
       {selection.kind === 'add' && (modalAttempts.length > 0
         ? (fixtureCloneAttemptPath ? <p>Retry this clone request to confirm its result before creating another copy.</p>
           : <button className="button primary" disabled={busy} onClick={() => select({ ...selection, separate: true })}>Start a separate transaction</button>)
-        : <PostingForm draft={selection.draft} clone={selection.clone} enableCategoryRules={identity.features?.categoryRules === true} onCancelClone={close} key={selection.draft?.id} submit={submitPosting} busy={busy} onCreateAccount={() => select({ kind: 'account-form', title: 'Add account' })} />)}
+        : <PostingForm draft={selection.draft} clone={selection.clone} enableCategoryRules={identity.features?.categoryRules === true} onCancelClone={close} key={selection.draft?.id} submit={submitPosting} busy={busy || splitBlocked} onCreateAccount={() => select({ kind: 'account-form', title: 'Add account' })} />)}
       {selection.kind === 'account-form' && <AccountForm identity={identity} account={selection.account} done={saved} />}
       {selection.kind === 'category' && <CategoryForm identity={identity} category={selection.category} done={saved} />}
       {selection.kind === 'account' && <AccountDetail id={selection.id} identity={identity} select={select} changed={changed} />}
       {selection.kind === 'transaction' && modalAttempts.length === 0 && <PostingDetail id={selection.id}
-        submit={submitPosting} busy={busy} close={close} revision={revision}
+        submit={submitPosting} busy={busy || splitBlocked} close={close} revision={revision}
+        splitState={splitState} submitSplit={submitSplit} retrySplit={() => void retrySplit()} postingBlocked={busy || unresolved.length > 0}
         reportingCsrf={identity.features?.reportingExclusions === true ? identity.csrfToken : undefined} onReportingChanged={changed}
         onClone={cloneSession === posting && posting ? clone => select({ kind: 'add', title: 'Review cloned transaction draft', clone }) : undefined}
         labels={identity.features?.labels === true && <TransactionLabelEditor transactionId={selection.id}
