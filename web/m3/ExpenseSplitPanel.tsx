@@ -3,6 +3,7 @@ import type { Transaction } from '../../shared/contracts.ts';
 import { MAX_PAISE } from '../../shared/money.ts';
 import { api, errorMessage } from '../api.ts';
 import { Money, Status } from '../widgets.tsx';
+import { ExpenseSplitDraft } from './ExpenseSplitDraft.tsx';
 
 type Allocation = { categoryId: string; amountPaise: string };
 type SplitState = { version: number; editable: boolean; allocations: Allocation[] };
@@ -68,6 +69,7 @@ export function ExpenseSplitPanel({ item, revision = 0, refreshDetail }: {
   const { id, version: detailVersion, amountPaise, voidedAt } = item;
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<PanelResult>({ key: '' });
+  const [draftKey, setDraftKey] = useState<string | null>(null);
   const key = JSON.stringify([id, detailVersion, amountPaise, voidedAt, revision, attempt]);
 
   useEffect(() => {
@@ -93,7 +95,10 @@ export function ExpenseSplitPanel({ item, revision = 0, refreshDetail }: {
         ? <div className="field-stack"><p role="alert">{current.error}</p>
           <button type="button" className="button secondary" onClick={refreshDetail}>Refresh transaction details</button></div>
         : <Status error={current.error} retry={() => setAttempt(value => value + 1)} />
-      : current.data && <>
+      : current.data && (draftKey === key && current.data.editable
+        ? <ExpenseSplitDraft key={key} expense={{ kind: 'expense', amountPaise, voidedAt }}
+          allocations={current.data.allocations} version={current.data.version} cancel={() => setDraftKey(null)} />
+        : <>
         <p>Version {current.data.version} · {current.data.editable ? 'Eligible for editing' : 'Read only (voided expense)'}</p>
         <p>Read-only preview</p>
         {current.data.allocations.length === 0 ? <p>No category split</p> : <dl className="detail-list">
@@ -102,6 +107,7 @@ export function ExpenseSplitPanel({ item, revision = 0, refreshDetail }: {
             <dd><Money value={allocation.amountPaise} /></dd>
           </div>)}
         </dl>}
-      </>}
+        {current.data.editable && <button type="button" className="button secondary" onClick={() => setDraftKey(key)}>Edit split draft</button>}
+      </>)}
   </section>;
 }

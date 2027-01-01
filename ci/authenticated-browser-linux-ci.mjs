@@ -1298,17 +1298,26 @@ try {
    const allocations=[{categoryId:a.id,amountPaise:'203'},{categoryId:b.id,amountPaise:'206'}]
     .sort((a,b)=>a.categoryId.localeCompare(b.categoryId));
    const split=await write(path+'/expense-category-split','PUT',{version:source.version,allocations},200);
+   const activeNote='Fictional category split active archived draft';
+   const active=await write('/transactions','POST',{kind:'expense',accountId,categoryId:a.id,
+    amount:'4.09',occurredAt:'2026-06-17T08:20:00Z',notes:activeNote},201);
+   const activeSplit=await write('/transactions/'+active.id+'/expense-category-split','PUT',{version:active.version,allocations},200);
    await write('/categories/'+b.id,'PATCH',{version:b.version,archived:true},200);
    const voided=await write(path+'/void','POST',{version:split.version,confirm:true},200);
-   return {id:source.id,note,version:voided.version,allocations};
+   return {id:source.id,note,version:voided.version,allocations,
+    activeId:active.id,activeNote,activeVersion:activeSplit.version,archivedCategoryId:b.id};
   },fixture.source.accountId);
   assert.equal(historical.version,3);
   await evaluate(path=>{
    const upstream=window.fetch.bind(window);
    window.splitPanelRequests=[];
+   window.splitDraftMutations=[];
    window.splitPanelMode='normal';
    window.fetch=async(resource,options)=>{
     const method=options?.method??'GET';
+    if(typeof resource==='string'&&resource.startsWith('/api/v1/')&&method!=='GET') {
+     window.splitDraftMutations.push({path:resource,method});
+    }
     if(typeof resource==='string'&&/\/expense-category-split$/.test(resource)){
      window.splitPanelRequests.push({path:resource,method});
      const response=await upstream(resource,options);
@@ -1370,7 +1379,8 @@ try {
    },'visible category split preview and exact revision',panelSelector,
    'Version '+version+' · '+(editable?'Eligible for editing':'Read only (voided expense)'),rows.length);
    assert.deepEqual(await evaluate(panelRows,panelSelector),rows);
-   assert.deepEqual(await evaluate(selector=>[...document.querySelectorAll(selector+' button')].map(b=>b.innerText.trim()),panelSelector),[]);
+   assert.deepEqual(await evaluate(selector=>[...document.querySelectorAll(selector+' button')].map(b=>b.innerText.trim()),panelSelector),
+    editable?['Edit split draft']:[]);
   }
   await panelOpen(fixture.source.notes,false,sourceId);
   await panelExpected(2,true,[['Fictional split clone category A','₹1.03'],['Fictional split clone category B','₹1.00']]);
@@ -1414,6 +1424,135 @@ try {
   assert.ok((await evaluate(()=>window.splitPanelRequests)).some(r=>r.path==='/api/v1/transactions/'+historical.id+'/expense-category-split'&&r.method==='GET'));
   assert.ok((await evaluate(()=>window.splitPanelRequests)).every(r=>r.method==='GET'));
   pass('read-only panel shows exact category labels and paise, no split, no income request, archived voided state and no mutations');
+  current='M3 category split draft validation and cancel without financial changes';
+  if(await evaluate(()=>document.querySelector('input[name=includeVoided]').checked)) await click('input[name=includeVoided]');
+  const draftSelector=panelSelector+' [aria-label="Category split draft"]';
+  const validationSelector=draftSelector+' [aria-label="Split draft validation"]';
+  async function draftOpen(){
+   await button('Edit split draft',panelSelector+' button');
+   await check(selector=>document.querySelector(selector)?.getClientRects().length&&
+    document.querySelector(selector)?.querySelectorAll('fieldset').length>=2,
+    'visible editable split draft and available categories',draftSelector);
+   assert.equal(await evaluate(selector=>document.querySelector(selector).innerText.includes('Draft preview only'),draftSelector),true);
+   assert.deepEqual(await evaluate(selector=>[...document.querySelectorAll(selector+' button')].map(b=>b.innerText.trim())
+    .filter(text=>/save|apply|submit/i.test(text)),draftSelector),[]);
+   assert.equal(await evaluate(selector=>document.querySelector(selector+' form, '+selector+' [type="submit"]')===null,draftSelector),true);
+  }
+  async function draftMessage(value){
+   await check((selector,value)=>document.querySelector(selector)?.innerText.includes(value),
+    'visible exact split draft validation',validationSelector,value);
+  }
+  function draftRows(selector){
+   return [...document.querySelectorAll(selector+' fieldset')].map(row=>[
+    row.querySelector('select').value,row.querySelector('input').value]);
+  }
+  const originalDraft=fixture.expectedAllocations.map(row=>[row.categoryId,row.amountPaise==='103'?'1.03':'1.00']);
+  const committedBeforeDraft=await splitSnapshot();
+  await panelOpen(fixture.source.notes,false,sourceId);
+  await panelExpected(2,true,[['Fictional split clone category A','₹1.03'],['Fictional split clone category B','₹1.00']]);
+  await draftOpen();
+  assert.deepEqual(await evaluate(draftRows,draftSelector),originalDraft);
+  await draftMessage('Draft totals match. No changes have been saved.');
+  await draftMessage('Remaining: ₹0.00');
+  assert.deepEqual(await evaluate(selector=>{
+   const [first,second]=document.querySelectorAll(selector+' select');
+   const duplicate=[...first.options].find(option=>option.value===second.value);
+   const ordinary=[...first.options].some(option=>option.textContent==='Salary');
+   const archived=[...first.options].some(option=>option.textContent?.includes('Fictional panel history B'));
+   return [Boolean(duplicate?.disabled),ordinary,archived];
+  },draftSelector),[true,false,false]);
+  const amountSelector=draftSelector+' fieldset:first-of-type input';
+  const categorySelector=draftSelector+' fieldset:first-of-type select';
+  const originalAmount=originalDraft[0][1];
+  const nudged=originalAmount==='1.03'?'1.04':'1.01';
+  const lowered=originalAmount==='1.03'?'1.02':'0.99';
+  await fill(amountSelector,'1.001');
+  await draftMessage('Enter rupees with up to two decimal places on every line.');
+  await fill(amountSelector,'0');
+  await draftMessage('Every allocation must be greater than zero.');
+  await fill(amountSelector,nudged);
+  await draftMessage('Overallocated: ₹0.01');
+  await draftMessage('The allocations must add up exactly to the expense amount.');
+  await fill(amountSelector,lowered);
+  await draftMessage('Remaining: ₹0.01');
+  await fill(amountSelector,originalAmount);
+  await draftMessage('Draft totals match. No changes have been saved.');
+  // A disabled duplicate option is not normally selectable. Force a synthetic
+  // change event to verify the shared validator also rejects malformed UI input.
+  await fill(categorySelector,originalDraft[1][0]);
+  await draftMessage('Use each expense category only once.');
+  await fill(categorySelector,originalDraft[0][0]);
+  await draftMessage('Draft totals match. No changes have been saved.');
+  assert.deepEqual(await evaluate(draftRows,draftSelector),originalDraft);
+  await button('Cancel split draft',draftSelector+' button');
+  await panelExpected(2,true,[['Fictional split clone category A','₹1.03'],['Fictional split clone category B','₹1.00']]);
+  assert.deepEqual(await splitSnapshot(),committedBeforeDraft);
+  await panelClose();
+  pass('draft validates exact decimal sum, duplicate and unavailable category options; cancel preserves committed rows');
+
+  current='M3 empty split draft cardinality and current-revision reset';
+  await panelOpen('Browser expense');
+  await check(selector=>document.querySelector(selector)?.innerText.includes('No category split'),'empty committed split before draft',panelSelector);
+  await draftOpen();
+  assert.deepEqual(await evaluate(draftRows,draftSelector),[['',''],['','']]);
+  await draftMessage('Choose a category and enter an amount on every line.');
+  assert.equal(await evaluate(selector=>[...document.querySelectorAll(selector+' fieldset button')].every(b=>b.disabled),draftSelector),true);
+  for(let count=3;count<=8;count++){
+   await button('Add allocation',draftSelector+' button');
+   await check((selector,count)=>document.querySelectorAll(selector+' fieldset').length===count,
+    'draft allocation count '+count,draftSelector,count);
+  }
+  assert.equal(await evaluate(selector=>[...document.querySelectorAll(selector+' button')]
+   .find(b=>b.innerText.trim()==='Add allocation')?.disabled,draftSelector),true);
+  for(let count=7;count>=2;count--){
+   await button('Remove allocation',draftSelector+' fieldset:last-of-type button');
+   await check((selector,count)=>document.querySelectorAll(selector+' fieldset').length===count,
+    'draft allocation count '+count,draftSelector,count);
+  }
+  assert.equal(await evaluate(selector=>[...document.querySelectorAll(selector+' fieldset button')].every(b=>b.disabled),draftSelector),true);
+  await button('Cancel split draft',draftSelector+' button');
+  await check(selector=>document.querySelector(selector)?.innerText.includes('No category split'),'cancel restores empty persisted panel',panelSelector);
+  await panelClose();
+
+  await panelOpen(fixture.source.notes,false,sourceId);
+  await panelExpected(2,true,[['Fictional split clone category A','₹1.03'],['Fictional split clone category B','₹1.00']]);
+  await draftOpen();
+  await fill(amountSelector,nudged);
+  await draftMessage('Overallocated: ₹0.01');
+  await panelClose();
+  await evaluate(()=>{window.splitPanelMode='stale';});
+  await panelOpen(fixture.source.notes,false,sourceId);
+  await check(selector=>document.querySelector(selector+' [role="alert"]')?.innerText.includes('This transaction changed.'),
+   'stale detail cannot show old draft',panelSelector);
+  assert.equal(await evaluate(selector=>document.querySelector(selector)===null,draftSelector),true);
+  assert.equal(await evaluate(selector=>[...document.querySelectorAll(selector+' button')]
+   .some(b=>b.innerText.trim()==='Edit split draft'),panelSelector),false);
+  await evaluate(()=>{window.splitPanelMode='normal';});
+  await button('Refresh transaction details',panelSelector+' button');
+  await panelExpected(2,true,[['Fictional split clone category A','₹1.03'],['Fictional split clone category B','₹1.00']]);
+  await draftOpen();
+  assert.deepEqual(await evaluate(draftRows,draftSelector),originalDraft);
+  await draftMessage('Draft totals match. No changes have been saved.');
+  await button('Cancel split draft',draftSelector+' button');
+  await panelClose();
+  pass('empty draft bounds two to eight rows; closed or stale detail discards unsaved input');
+
+  current='M3 active archived allocation draft requires explicit reallocation';
+  await panelOpen(historical.activeNote,false,historical.activeId);
+  await panelExpected(historical.activeVersion,true,[['Fictional panel history A','₹2.03'],['Fictional panel history B (Archived)','₹2.06']]);
+  await draftOpen();
+  assert.equal(await evaluate((selector,archivedId)=>{
+   const chosen=[...document.querySelectorAll(selector+' select')].find(select=>select.value===archivedId);
+   return Boolean(chosen?.selectedOptions[0]?.disabled&&chosen.selectedOptions[0].textContent.includes('(Archived)'));
+  },draftSelector,historical.archivedCategoryId),true);
+  await draftMessage('Choose an active expense category for every allocation.');
+  await button('Cancel split draft',draftSelector+' button');
+  await panelExpected(historical.activeVersion,true,[['Fictional panel history A','₹2.03'],['Fictional panel history B (Archived)','₹2.06']]);
+  await panelClose();
+  assert.deepEqual(await splitSnapshot(),committedBeforeDraft);
+  assert.deepEqual(await evaluate(()=>window.splitDraftMutations),[]);
+  assert.ok((await evaluate(()=>window.splitPanelRequests)).every(r=>r.method==='GET'));
+  pass('draft-only controls never submit any mutation; archived committed allocation stays intact');
   await storage();
   await signOut();
   pass('split amount conflict is deterministic; committed lost response retries exact key and copies allocations exactly once');
@@ -1439,6 +1578,7 @@ try {
    .some(node=>node.getClientRects().length&&node.innerText.includes('No matching transactions')),
    'visible empty history for foreign split clone source');
   assert.equal(await evaluate(()=>document.querySelector('[aria-label="Category split"]')===null),true);
+  assert.equal(await evaluate(()=>document.querySelector('[aria-label="Category split draft"]')===null),true);
   await storage();
   await signOut();
   pass('second fictional owner cannot read, clone or find the first owner source or copy');

@@ -4,12 +4,12 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - m3-expense-category-split-panel-qualification
+      - m3-expense-category-split-draft-qualification
 permissions:
   contents: read
 jobs:
   synthetic:
-    if: github.ref_type == 'branch' && github.ref_name == 'm3-expense-category-split-panel-qualification'
+    if: github.ref_type == 'branch' && github.ref_name == 'm3-expense-category-split-draft-qualification'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -48,8 +48,8 @@ jobs:
           test "$(node --version)" = v22.23.5
           test "$(id -u)" -ne 0
           test ! -e .env && test ! -L .env
-          printf '%s  %s\n' 'c66bc348d7f85266a816152e5402454e02300e3120d39d93b040279475808329' ci/authenticated-browser-linux-ci.mjs | sha256sum --check --status
-          printf '%s  %s\n' '8bbbbed0befd63ca22e6a1e82cfad1c86a3ddf72e3b869fe91a15a82504238ad' ci/synthetic-split-browser-start.ts | sha256sum --check --status
+          printf '%s  %s\n' 'f755f8966df04c9732b949af27555a3f9512e3b5ab7a901987fcf290f953a607' ci/authenticated-browser-linux-ci.mjs | sha256sum --check --status
+          printf '%s  %s\n' 'e00a531dd198eaf445b44b79b5879e366d581e2f04d0f786212d717e2355d243' ci/synthetic-split-browser-start.ts | sha256sum --check --status
           browser=$(command -v google-chrome)
           test -x "$(realpath "$browser")"
       - name: Install locked dependencies and check assembled M1 through M3 source
@@ -78,6 +78,7 @@ jobs:
           node --experimental-test-isolation=none --test tests/m3-expense-category-split-service.test.ts tests/m3-expense-category-split-routes.test.ts tests/m3-expense-category-split-lifecycle.test.ts
           node --experimental-test-isolation=none --test tests/m3-expense-category-split-clone.test.ts tests/m3-expense-category-split-export.test.ts tests/m3-expense-category-split-export-routes.test.ts
           node --experimental-test-isolation=none --test tests/m3-expense-split-panel.test.ts
+          node --experimental-test-isolation=none --test tests/m3-expense-split-draft.test.ts
           npm run typecheck
           npm run lint
           npm run build
