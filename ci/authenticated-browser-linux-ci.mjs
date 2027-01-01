@@ -1394,16 +1394,25 @@ try {
     row.querySelector('dd').innerText.trim()]).sort((a,b)=>a[0].localeCompare(b[0]));
   }
   async function panelExpected(version,editable,rows){
-   await check((selector,metadata,count)=>{
-    const panel=document.querySelector(selector);
-    return panel?.getClientRects().length&&panel.innerText.includes(metadata)
-     &&panel.innerText.includes('Read-only preview')
-     &&panel.querySelectorAll('.detail-pair').length===count;
-   },'visible category split preview and exact revision',panelSelector,
-   'Version '+version+' · '+(editable?'Eligible for editing':'Read only (voided expense)'),rows.length);
-   assert.deepEqual(await evaluate(panelRows,panelSelector),rows);
-   assert.deepEqual(await evaluate(selector=>[...document.querySelectorAll(selector+' button')].map(b=>b.innerText.trim()),panelSelector),
-    editable?(rows.length?['Edit split draft','Clear category split']:['Edit split draft']):[]);
+   const metadata='Version '+version+' · '+(editable?'Eligible for editing':'Read only (voided expense)');
+   const controls=editable?(rows.length?['Edit split draft','Clear category split']:['Edit split draft']):[];
+   const expected={metadata:true,preview:true,count:rows.length,rows,buttons:controls.map(label=>[label,false])};
+   let accepted;
+   await until(async()=>{
+    // A refresh can replace the DOM between CDP calls; assert one complete, consistent snapshot.
+    const observed=await evaluate((selector,metadata)=>{
+     const panel=document.querySelector(selector);
+     if(!panel?.getClientRects().length) return null;
+     const pairs=[...panel.querySelectorAll('.detail-pair')];
+     return {metadata:panel.innerText.includes(metadata),preview:panel.innerText.includes('Read-only preview'),
+      count:pairs.length,rows:pairs.map(row=>[row.querySelector('dt').innerText.trim(),
+       row.querySelector('dd').innerText.trim()]).sort((a,b)=>a[0].localeCompare(b[0])),
+      buttons:[...panel.querySelectorAll('button')].map(button=>[button.innerText.trim(),button.disabled])};
+    },panelSelector,metadata);
+    if(JSON.stringify(observed)!==JSON.stringify(expected)) return false;
+    accepted=observed;return true;
+   },'visible category split preview with exact revision, rows and enabled controls');
+   assert.deepEqual(accepted,expected);
   }
   await panelOpen(fixture.source.notes,false,sourceId);
   await panelExpected(2,true,[['Fictional split clone category A','₹1.03'],['Fictional split clone category B','₹1.00']]);
