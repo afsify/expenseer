@@ -1,0 +1,41 @@
+# Isolated, pure M4 preview arithmetic only; no app, database, services or deployment.
+name: Expenseer M4 manual FX preview contract
+on:
+  push:
+    branches:
+      - m4-manual-fx-preview-qualification
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    if: github.ref_type == 'branch' && github.ref_name == 'm4-manual-fx-preview-qualification'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.23.5'
+      - name: Verify exact M4 source and synthetic test
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(node --version)" = v22.23.5
+          test "$(id -u)" -ne 0
+          test ! -e .env && test ! -L .env
+          printf '%s  %s\n' '343019b0461186549a5f8ce6d0ded3a4d32616c998239b75c69a1b2769ba3897' shared/m4/manual-fx.ts | sha256sum --check --status
+          printf '%s  %s\n' 'e4254e9d5f21f5222a3210038631534ac191ade6d014378fba7040b86b4ea04e' tests/m4-manual-fx.test.ts | sha256sum --check --status
+      - name: Run isolated exact FX and existing INR arithmetic
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --experimental-test-isolation=none --test tests/m4-manual-fx.test.ts tests/money.test.ts
+      - name: Typecheck and lint using existing locked dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run typecheck
+          npm run lint
