@@ -49,6 +49,24 @@ export async function requireCompleteCurrencySnapshot(client: PoolClient, scope:
 }
 
 async function currencySnapshot(client: PoolClient, scope: Scope): Promise<string> {
+  const base = await readCurrencyBaseSnapshot(client, scope);
+  const table = await client.query<{ present: boolean }>("SELECT pg_catalog.to_regclass('public.foreign_currency_transfer_records') IS NOT NULL AS present");
+  if (table.rows.length !== 1 || typeof table.rows[0].present !== 'boolean') unavailable();
+  if (table.rows[0].present) {
+    const pairs = await client.query<{ present: boolean }>(`SELECT EXISTS (SELECT 1 FROM public.foreign_currency_transfer_records
+      WHERE workspace_id=$1) AS present`, [scope.workspaceId]);
+    if (pairs.rows.length !== 1 || pairs.rows[0].present !== false) {
+      throw new HttpError(422, 'currency_v3_export_required', 'This workspace contains foreign transfer records. A version 3 currency export is required.');
+    }
+  }
+  const body = JSON.stringify(base, null, 2) + '\n';
+  if (Buffer.byteLength(body, 'utf8') > maxBytes) unavailable();
+  return body;
+}
+
+/** Internal trusted service helper for v3. This base omits transfer records
+ * and must never be returned as a complete download independently. */
+export async function readCurrencyBaseSnapshot(client: PoolClient, scope: Scope) {
   const owner = await client.query(`SELECT 1 FROM public.memberships m
     JOIN public.users u ON u.id=m.user_id AND u.verified_at IS NOT NULL
     JOIN public.subscriptions s ON s.workspace_id=m.workspace_id AND s.plan_code='free' AND s.status='active'
@@ -75,7 +93,7 @@ async function currencySnapshot(client: PoolClient, scope: Scope): Promise<strin
 
   // Separate typed namespaces, no mixed-currency total. JSON strings are
   // inert data; there are no spreadsheet cells, formulas or HTML interpolation.
-  const body = JSON.stringify({
+  return {
     format: personalCurrencyExportContract,
     inrLedger: {
       currencyCode: 'INR', minorDigits: 2,
@@ -93,7 +111,5 @@ async function currencySnapshot(client: PoolClient, scope: Scope): Promise<strin
       })),
     },
     foreignOpeningAccounts: parsed.data,
-  }, null, 2) + '\n';
-  if (Buffer.byteLength(body, 'utf8') > maxBytes) unavailable();
-  return body;
+  };
 }

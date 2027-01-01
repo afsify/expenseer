@@ -56,8 +56,9 @@ provisioner catalogue and globally enforced export size/cardinality admission.
 No permit is provisioned by this code.
 
 The account stores signed opening minor units, not a computed current
-balance. No actual ledger postings, balance aggregation, currency rate
-feed, settlement, payment or trade exists here. The scoped manual quote
+balance. Prospective 014 adds manual accounting-only foreign pair records
+and separate per-account projections. No actual payment, bank balance,
+settlement, rate feed or trade exists here. The scoped manual quote
 reads two real-code foreign accounts and previews exact source/target
 minor units with explicit user-entered rate and one target rounding.
 It is not a posting. INR-to-foreign transfer, expense/income treatment,
@@ -123,3 +124,58 @@ The browser test exercises actual login, exact decimal validation, committed
 response-loss replay after navigation, JSON download parsing, another owner,
 unpermitted and ordinary restart denial, unchanged INR and empty browser data
 stores. This is source qualification only, not a deployment or real migration.
+
+## Prospective 014: manual foreign-to-foreign records and v3 export
+
+This is a separate staged schema, outside automatic migrations. It preserves
+013, the v2 account permit, and every INR table/view/export contract. It adds
+an initially empty `foreign_currency_transfer_release_permits` relation;
+a matching owner/workspace v2 account permit is required before a separate
+`personal-currency-v3` permit can exist. No normal application or startup
+caller provisions permits, applies 014, or exposes the new service.
+
+A transfer record captures two existing, different-currency, active foreign
+accounts, positive manually entered source and confirmed target, the exact
+rate direction (target major units per source major unit), one target rounding,
+explicit occurred timestamp and server recorded timestamp. The stored legs
+are signed exact debit/credit minor strings, with currency/precision preserved.
+Rate and rounding are independently constrained in SQL by cross multiplication;
+composite foreign keys enforce both accounts' owner, workspace and denomination.
+A single immutable row stores the pair atomically. Normal DML updates, deletes
+and truncation are rejected by triggers. A later correction or void lifecycle
+must use reviewed compensating records, not overwrite history. This is an
+accounting record, never transfer execution, settlement, trading or a live FX
+quote. No INR-to-foreign posting, fee, valuation or external rate is introduced.
+
+The service serializes under the same workspace then foreign account locks as
+existing creation, replays a matching key without another record, rejects
+conflicting bodies, and validates a full prospective v3 export including a new
+pair before committing. Bounds: 1,000 pairs and 32 MiB full file, plus the prior
+v2 limits for INR accounts/categories/transactions and foreign opening accounts.
+Any incomplete or invalid snapshot rolls the insert back. Global writer and
+capacity enforcement still need coordinated release engineering; production
+migration, grants, backup/restore/import, API and UI activation remain blocked.
+
+The existing `personal-currency-v2` JSON contract remains byte-for-byte the
+same for workspaces with no pair records, including when 014 is present but
+empty. Once any pair exists, v2 download and existing v2-governed account
+creation fail closed with `currency_v3_export_required`; no partial v2 file is
+returned and no new v2 account is committed. This is intentional until a later
+coordinated v3 account/API/UI integration. Legacy CSV/XLSX independently reject
+foreign opening accounts; their original INR-only behavior is unchanged.
+
+The distinct `personal-currency-v3` JSON envelope includes `inrLedger`,
+`foreignOpeningAccounts`, `foreignTransferRecords` and
+`foreignAccountProjections`. Projections are opening minor units plus signed
+recorded transfer legs for exactly one account, owner, currency and precision;
+no mixed total or bank/current balance is calculated. All amounts are exact
+strings; name/note text remains inert JSON. The v3 download uses one read-only
+repeatable-read snapshot, and both exports stay bounded and fail closed.
+No route or UI serves v3 yet; it is not an importer or full application backup.
+
+Prospective 014 rollback locks the new tables and refuses if any permit or
+record exists, drops only empty 014 objects without CASCADE, and preserves
+013 and 001-012. Disposable CI alone rehearses upgrades and rollback, owner
+isolation, exact rate/rounding, atomic retry/rollback, immutable DML, export
+version boundary and segregated projections. Never apply these scripts to
+actual financial data as part of qualification.
