@@ -102,7 +102,7 @@ export function createApp({ pool, origin, localTest, staticDirectory, hostedIngr
   // Explicit fixture API qualification only; ordinary start/config has no caller.
   const debtFixture = !hosted && localTest===true && manualDebtFixtureMode==='synthetic-only'
     && origin==='http://127.0.0.1:4173' && process.env.CI==='true' && process.env.GITHUB_ACTIONS==='true'
-    && process.env.GITHUB_REF_TYPE==='branch' && process.env.GITHUB_REF==='refs/heads/m4-manual-debt-api-qualification'
+    && process.env.GITHUB_REF_TYPE==='branch' && ['refs/heads/m4-manual-debt-api-qualification','refs/heads/m4-manual-debt-ui-qualification'].includes(process.env.GITHUB_REF??'')
     && process.env.EXPENSEER_CI_M4_DEBT_FIXTURE==='1' && process.env.EXPENSEER_CI_M4_DEBT_API==='1'
     && process.platform==='linux' && process.getuid?.()!==0 ? manualDebtFixture(pool) : null;
   const forecastEnabled = !hosted && localTest && enableExpenseForecast && enablePlannedPayments && enableRecurringReminders;

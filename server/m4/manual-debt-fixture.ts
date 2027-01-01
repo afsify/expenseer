@@ -22,7 +22,7 @@ const maxDebts=100,maxRepayments=1000,maxBytes=2*1024*1024;
 function unavailable():never {throw new HttpError(422,'debt_fixture_unavailable','A complete manual debt fixture snapshot is unavailable.');}
 function requireProcess(){
   if(process.env.CI!=='true'||process.env.GITHUB_ACTIONS!=='true'||process.env.GITHUB_REF_TYPE!=='branch'
-    ||!['refs/heads/m4-manual-debt-storage-qualification','refs/heads/m4-manual-debt-api-qualification'].includes(process.env.GITHUB_REF??'')
+    ||!['refs/heads/m4-manual-debt-storage-qualification','refs/heads/m4-manual-debt-api-qualification','refs/heads/m4-manual-debt-ui-qualification'].includes(process.env.GITHUB_REF??'')
     ||process.env.EXPENSEER_CI_M4_DEBT_FIXTURE!=='1'
     ||process.platform!=='linux'||process.getuid?.()===0) throw new Error('Manual debt fixture unavailable.');
 }
