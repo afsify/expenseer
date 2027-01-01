@@ -70,7 +70,7 @@ test('opening or discarding constructs no request and explicit create uses a fre
 test('clone is a gated detail-to-new-form transition with normal save and a close-only cancel', () => {
   const read = (path: string) => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
   const form = read('web/forms.tsx');
-  assert.match(form, /useRequest<Transaction>\('\/transactions\/' \+ id/);
+  assert.match(form, /useRequest<Transaction & \{ syntheticCloneSource\?: true \}>\('\/transactions\/' \+ id, revision\)/);
   assert.match(form, /onClick=\{\(\) => onClone\(cloned\)\}/);
   assert.match(form, /hasCloneReferences\(clone, accounts.data.items, categories.data.items\)/);
   assert.match(form, /type="button" className="button secondary" onClick=\{onCancelClone\}>Cancel draft/);
