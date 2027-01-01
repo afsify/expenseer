@@ -104,7 +104,20 @@ test('combined financial inventory uses one independent disposable read-only wor
     await assert.rejects(readPersonalCsv(pool,fxOwner),{code:'currency_export_required'});
     await assert.rejects(readPersonalCurrencyJson(pool,fxOwner,v2),{code:'currency_v3_export_required'});
     assert.equal(JSON.parse(await pairSvc.exportJson(fxOwner)).format,'personal-currency-v3');
-    const docs=await Promise.all([ledgerOwner,debtOwner,investmentOwner,cardOwner,fxOwner,empty].map(async s=>JSON.parse(await readCombinedCandidate(pool,s))));
+    const docs=await Promise.all([ledgerOwner,debtOwner,investmentOwner,cardOwner,fxOwner,empty].map(async(s,index)=>{
+      try{return JSON.parse(await readCombinedCandidate(pool,s));}
+      catch(error){
+        // Privacy-safe diagnostic: static synthetic slot, phase and explicitly
+        // allowlisted categories only. Never emit SQL, messages or actual rows.
+        const knownKinds=['Error','TypeError','RangeError','ZodError','HttpError','DatabaseError','AssertionError'];
+        const kind=error instanceof Error&&knownKinds.includes(error.name)?error.name:'unknown';
+        const rawCode=error instanceof Error&&'code' in error?error.code:undefined;
+        const knownCodes=['combined_candidate_unavailable','not_found','42P01','42703','42P02','42P08','42804','42883','42601','22P02','22007','22008','22003','25006','42501','57014','25P02','08006','23503','23514','40001','40P01'];
+        const code=typeof rawCode==='string'&&knownCodes.includes(rawCode)?rawCode:'unknown';
+        console.error('M4_INVENTORY_DIAGNOSTIC fixture='+index+' phase=read kind='+kind+' code='+code);
+        throw error;
+      }
+    }));
     const [ledger,debt,investment,cardDoc,foreign,emptyDoc]=docs;
     for(const d of docs){assert.equal(d.releaseReady,false);assert.equal(d.completePersonalExport,false);assert.equal(d.completeForDeclaredInputInventory,true);assert.equal(d.actualNetWorthAvailable,false);assert.equal(d.mixedCurrencyTotalAvailable,false);
       for(const key of ['labels','transactionLabels','monthlyBudgets','savingsGoals','plannedPayments','recurringReminders','transactionTemplates','savedHistoryFilters','categoryRules','reportingExclusionEvents','expenseCategorySplits','expenseCategoryAllocations','expenseCategorySplitEvents'])assert.equal(d.inventory[key],0);
