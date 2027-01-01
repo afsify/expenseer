@@ -1642,11 +1642,19 @@ try {
    window.splitBudgetDiagnostic=null;
    window.fetch=async(resource,options)=>{
     const diagnostic=window.splitBudgetDiagnostic;
-    if(resource!=='/api/v1/budgets'||options?.method!=='PATCH'||!diagnostic) return upstream(resource,options);
+    const write=resource==='/api/v1/budgets'&&options?.method==='PATCH';
+    const read=typeof resource==='string'&&resource.startsWith('/api/v1/budgets?')&&(options?.method??'GET')==='GET';
+    if(!diagnostic||(!write&&!read)) return upstream(resource,options);
     const entry={monthMatches:false,status:null,code:'pending'};
-    diagnostic.requests++;
-    if(diagnostic.outcomes.length<3) diagnostic.outcomes.push(entry);
-    try{entry.monthMatches=JSON.parse(options.body).month===diagnostic.expectedMonth;}catch{entry.monthMatches=false;}
+    if(write){
+     diagnostic.requests++;
+     if(diagnostic.outcomes.length<3) diagnostic.outcomes.push(entry);
+     try{entry.monthMatches=JSON.parse(options.body).month===diagnostic.expectedMonth;}catch{entry.monthMatches=false;}
+    }else{
+     diagnostic.reads++;
+     if(diagnostic.readOutcomes.length<3) diagnostic.readOutcomes.push(entry);
+     entry.monthMatches=new URLSearchParams(resource.slice('/api/v1/budgets?'.length)).get('month')===diagnostic.expectedMonth;
+    }
     try{
      const response=await upstream(resource,options);
      entry.status=response.status;
@@ -1685,7 +1693,7 @@ try {
       'available fictional budget category',splitBudgetPanel,name);
      await fill(splitBudgetPanel+' select[name=categoryId]',{text:name});
      await fill(splitBudgetPanel+' form.field-stack input[name=limit]',index===0?'2.00':'1.50');
-     await evaluate(expectedMonth=>{window.splitBudgetDiagnostic={expectedMonth,requests:0,outcomes:[]};},month);
+     await evaluate(expectedMonth=>{window.splitBudgetDiagnostic={expectedMonth,requests:0,outcomes:[],reads:0,readOutcomes:[]};},month);
      const beforeControls=await evaluate(budgetControlState,splitBudgetPanel,month,name);
      try{
       await button('Set budget',splitBudgetPanel+' button');
@@ -1694,16 +1702,19 @@ try {
      }catch(error){
       try{
        const diagnostic=await evaluate(()=>({requests:window.splitBudgetDiagnostic?.requests,
-        outcomes:window.splitBudgetDiagnostic?.outcomes}));
+        outcomes:window.splitBudgetDiagnostic?.outcomes,reads:window.splitBudgetDiagnostic?.reads,
+        readOutcomes:window.splitBudgetDiagnostic?.readOutcomes}));
        const afterControls=await evaluate(budgetControlState,splitBudgetPanel,month,name);
        const codes=['pending','ok','other','network_error','invalid_input','stale_version','budget_limit','archived_category',
         'not_found','csrf_denied','origin_denied','sign_in_required','workspace_required','idempotency_mismatch','rate_limited','request_failed'];
-       const requests=Number.isSafeInteger(diagnostic?.requests)&&diagnostic.requests>=0?Math.min(diagnostic.requests,100):null;
-       const outcomes=Array.isArray(diagnostic?.outcomes)?diagnostic.outcomes.slice(0,3).map(entry=>({
+       const safeCount=count=>Number.isSafeInteger(count)&&count>=0?Math.min(count,100):null;
+       const safeOutcomes=entries=>Array.isArray(entries)?entries.slice(0,3).map(entry=>({
         monthMatches:entry?.monthMatches===true,
         status:Number.isInteger(entry?.status)&&entry.status>=100&&entry.status<=599?entry.status:null,
         code:codes.includes(entry?.code)?entry.code:'other'})):[];
-       console.error('BROWSER BUDGET DIAGNOSTIC '+JSON.stringify({requests,outcomes,
+       console.error('BROWSER BUDGET DIAGNOSTIC '+JSON.stringify({
+        requests:safeCount(diagnostic?.requests),outcomes:safeOutcomes(diagnostic?.outcomes),
+        reads:safeCount(diagnostic?.reads),readOutcomes:safeOutcomes(diagnostic?.readOutcomes),
         before:safeBudgetControl(beforeControls),after:safeBudgetControl(afterControls)}));
       }catch{console.error('BROWSER BUDGET DIAGNOSTIC unavailable');}
       throw error;
@@ -1849,6 +1860,9 @@ try {
    BigInt(budgetBefore[0].spentPaise)+BigInt(budgetBefore[1].spentPaise));
   assert.deepEqual(await splitSnapshot(),committedClear);
   const cloneMonthSpent=sameBudgetMonth?[306,100]:[103,100];
+  // Like the earlier M2 phase barrier, pace the long synthetic journey within the unchanged
+  // production 300 API requests/IP/60s window before creating budgets for another month.
+  if(!sameBudgetMonth) await delay(61_000);
   const beforeExclusionBudgets=sameBudgetMonth?budgetCleared:await checkSplitBudgets(cloneBudgetMonth,cloneMonthSpent,true);
   async function setCloneExclusion(excluded,version){
    return evaluate(async(id,flag,revision)=>{
