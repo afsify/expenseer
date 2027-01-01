@@ -49,7 +49,8 @@ async function dispatch(app: ReturnType<typeof createApp>, method = 'GET',
 }
 
 function fixture(options: Partial<Parameters<typeof createApp>[0]> = {},
-  { workspace = id(2), synthetic = true, admin = false, syntheticWorkspace = workspace } = {}) {
+  { workspace = id(2), synthetic = true, admin = false, syntheticWorkspace = workspace }:
+  { workspace?: string; synthetic?: boolean; admin?: boolean; syntheticWorkspace?: string } = {}) {
   let reads = 0;
   const pool = {
     async query(sql: string, values: string[]) {
