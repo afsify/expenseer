@@ -51,7 +51,7 @@ jobs:
           printf '%s  %s\n' 'c68d8d9d222e1ecd2cbc5c4ae33feb6bd9faef20918a447109b85c1a598481bd' docs/M4_SEALED_AUTHORITY_FIXTURE.md | sha256sum --check --status
           test "$(git hash-object migrations/001_foundation.sql)" = a031bcf26afcce053439c823481ffd81078dfe3b
           printf '%s  %s\n' 'd340f44ffa76b1ad1254b25bc588829ac40fa0832432e088953df541b65df507' tests/fixtures/sealed-authority-handoff-start.ts | sha256sum --check --status
-          printf '%s  %s\n' '07dcf100ebe8e58cf0aa29a6e1dfb57d598feb68be1aba54f8197f0535bba795' tests/m4-sealed-authority-handoff-postgres.test.ts | sha256sum --check --status
+          printf '%s  %s\n' '0579d607251f1e862a319c766850b999071c3479e8453d3de7ff427d940d4385' tests/m4-sealed-authority-handoff-postgres.test.ts | sha256sum --check --status
           printf '%s  %s\n' 'f7e08b856c75df2d367d1c5e20ade44cd0962093f64c0b0943e0f49b6f631ef5' docs/M4_SEALED_AUTHORITY_HANDOFF_FIXTURE.md | sha256sum --check --status
           npm ci --ignore-scripts --no-audit --no-fund
           npm run typecheck

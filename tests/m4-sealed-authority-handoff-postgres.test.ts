@@ -71,7 +71,6 @@ test('disposable separated broker writer HTTP channels enforce independent hando
   let brokerPeer:Awaited<ReturnType<typeof startPeer>>|undefined,writerPeer:Awaited<ReturnType<typeof startPeer>>|undefined;
   const audience='sealed-writer-fixture-v1';
   const issueSql='SELECT expenseer_authority_fixture.issue_proof($1,$2,$3,$4,$5,$6,$7) AS proof';
-  const writeSql='SELECT expenseer_authority_fixture.write_record($1,$2,$3,$4,$5,$6) AS id';
   const command=(kind='fixture-fx',value='a',key:string=randomUUID())=>({kind,value,key});
   const issue=async(scope:typeof a,input:ReturnType<typeof command>,ttl=60)=>{
     const r=await broker.query<{proof:string}>(issueSql,[scope.workspaceId,scope.principalId,input.kind,input.value,input.key,audience,ttl]);
