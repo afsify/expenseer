@@ -7,8 +7,10 @@ import { executeHouseholdFixtureCommand } from './household-command-fixture.ts';
 
 const actorShape=z.strictObject({syntheticOnly:z.literal(true),verified:z.literal(true),householdId:z.uuid(),principalId:z.uuid(),generationId:z.uuid().nullable()});
 function fixtureProcess(){
+  const ui=process.env.GITHUB_REF==='refs/heads/m5-household-management-ui-qualification'&&process.env.EXPENSEER_CI_M5_HOUSEHOLD_MANAGEMENT_UI==='1';
+  const http=process.env.GITHUB_REF==='refs/heads/m5-household-command-http-qualification'&&process.env.EXPENSEER_CI_M5_HOUSEHOLD_MANAGEMENT_UI===undefined;
   if(process.env.CI!=='true'||process.env.GITHUB_ACTIONS!=='true'||process.env.GITHUB_REF_TYPE!=='branch'
-    ||process.env.GITHUB_REF!=='refs/heads/m5-household-command-http-qualification'||process.env.EXPENSEER_CI_M5_HOUSEHOLD_COMMAND_HTTP!=='1'
+    ||(!http&&!ui)||process.env.EXPENSEER_CI_M5_HOUSEHOLD_COMMAND_HTTP!=='1'
     ||process.env.EXPENSEER_CI_M5_HOUSEHOLD_COMMANDS!=='1'||process.env.DATABASE_URL!==undefined||process.platform!=='linux'||process.getuid?.()===0)
     throw new Error('Disposable household HTTP command qualification required.');
 }
@@ -16,8 +18,10 @@ function fixtureProcess(){
  * process-only credentials for immutable actor/generation objects. They cannot
  * be issued by a request or used as production identities. No real contact,
  * invitation delivery, tokens in DB, user data or financial operation. */
-export async function createHouseholdFixtureCommandServer(pool:Pool){
+export async function createHouseholdFixtureCommandServer(pool:Pool,browserBundle?:Buffer){
   fixtureProcess();
+  const uiMode=process.env.GITHUB_REF==='refs/heads/m5-household-management-ui-qualification';
+  if(uiMode!==Boolean(browserBundle)||browserBundle&&(browserBundle.length<1||browserBundle.length>2000000))throw new Error('Fixture UI bundle required only in UI branch.');
   const actors=new Map<string,{actor:z.infer<typeof actorShape>;csrf:string}>();
   const issueFixtureSession=(raw:unknown)=>{
     fixtureProcess();
@@ -34,6 +38,11 @@ export async function createHouseholdFixtureCommandServer(pool:Pool){
     };
     try{
       fixtureProcess();
+      if(uiMode&&browserBundle&&req.socket.remoteAddress==='127.0.0.1'&&req.method==='GET'&&(req.url==='/fixture-management'||req.url==='/fixture-management.js')){
+        res.writeHead(200,{'Content-Type':req.url==='/fixture-management'?'text/html; charset=utf-8':'text/javascript; charset=utf-8','Cache-Control':'no-store',
+          'X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'"});
+        res.end(req.url==='/fixture-management'?'<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Household management fixture</title><div id="root"></div><script src="/fixture-management.js" defer></script></html>':browserBundle);return;
+      }
       if(req.socket.remoteAddress!=='127.0.0.1'||req.method!=='POST'||req.url!=='/fixture/household/commands'){
         reply(404,{error:'not_found'});return;
       }

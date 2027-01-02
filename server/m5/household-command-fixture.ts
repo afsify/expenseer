@@ -27,10 +27,11 @@ type Invite={householdId:string;invitationId:string;createdByMembershipId:string
 function denied():never{throw new Error('fixture_command_denied');}
 function mismatch():never{throw new Error('fixture_idempotency_mismatch');}
 function fixtureProcess(){
-  const protocol=process.env.GITHUB_REF==='refs/heads/m5-household-command-protocol-qualification'&&process.env.EXPENSEER_CI_M5_HOUSEHOLD_COMMAND_HTTP===undefined;
-  const http=process.env.GITHUB_REF==='refs/heads/m5-household-command-http-qualification'&&process.env.EXPENSEER_CI_M5_HOUSEHOLD_COMMAND_HTTP==='1';
+  const protocol=process.env.GITHUB_REF==='refs/heads/m5-household-command-protocol-qualification'&&process.env.EXPENSEER_CI_M5_HOUSEHOLD_COMMAND_HTTP===undefined&&process.env.EXPENSEER_CI_M5_HOUSEHOLD_MANAGEMENT_UI===undefined;
+  const http=process.env.GITHUB_REF==='refs/heads/m5-household-command-http-qualification'&&process.env.EXPENSEER_CI_M5_HOUSEHOLD_COMMAND_HTTP==='1'&&process.env.EXPENSEER_CI_M5_HOUSEHOLD_MANAGEMENT_UI===undefined;
+  const ui=process.env.GITHUB_REF==='refs/heads/m5-household-management-ui-qualification'&&process.env.EXPENSEER_CI_M5_HOUSEHOLD_COMMAND_HTTP==='1'&&process.env.EXPENSEER_CI_M5_HOUSEHOLD_MANAGEMENT_UI==='1';
   if(process.env.CI!=='true'||process.env.GITHUB_ACTIONS!=='true'||process.env.GITHUB_REF_TYPE!=='branch'
-    ||(!protocol&&!http)||process.env.EXPENSEER_CI_M5_HOUSEHOLD_COMMANDS!=='1'
+    ||(!protocol&&!http&&!ui)||process.env.EXPENSEER_CI_M5_HOUSEHOLD_COMMANDS!=='1'
     ||process.env.DATABASE_URL!==undefined||process.platform!=='linux'||process.getuid?.()===0)throw new Error('Disposable household command qualification required.');
 }
 async function fixtureIdentity(c:PoolClient){

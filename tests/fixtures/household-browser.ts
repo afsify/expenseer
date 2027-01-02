@@ -9,6 +9,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 type Reply={id:number;error?:unknown;result:unknown};
 export async function withHouseholdBrowser(base:string,run:(driver:{
   open:(token:string,householdId:string,mobile:boolean)=>Promise<void>;
+  openManagement:(credentials:{bearer:string;csrf:string},role:'owner'|'target',mobile:boolean,discardFirstSuccess?:boolean)=>Promise<void>;
+  fill:(selector:string,value:string)=>Promise<void>;
   text:(selector:string)=>Promise<string>;
   click:(selector:string)=>Promise<void>;
   expectText:(selector:string,value:string)=>Promise<void>;
@@ -72,15 +74,21 @@ export async function withHouseholdBrowser(base:string,run:(driver:{
     await command('Page.enable');await command('Runtime.enable');
     let script:string|undefined;
     let identity=0;
-    const open=async(token:string,householdId:string,mobile:boolean)=>{
+    const navigate=async(source:string,path:string,heading:string,mobile:boolean)=>{
       await command('Page.navigate',{url:'about:blank'});
       if(script)await command('Page.removeScriptToEvaluateOnNewDocument',{identifier:script});
       await command('Emulation.setDeviceMetricsOverride',{width:mobile?390:1440,height:mobile?844:900,deviceScaleFactor:1,mobile});
-      const source='window.__expenseerSyntheticRead='+JSON.stringify({token,householdId,identityKey:String(++identity)})+';';
+
       script=(await command('Page.addScriptToEvaluateOnNewDocument',{source}) as {identifier:string}).identifier;
-      await command('Page.navigate',{url:base+'/fixture-ui'});
-      await until(()=>evaluate<boolean>("document.querySelector('h1')?.textContent==='Shared accounts'"),'view');
+      await command('Page.navigate',{url:base+path});
+      await until(()=>evaluate<boolean>("document.querySelector('h1')?.textContent==="+JSON.stringify(heading)),'view');
       await command('Page.removeScriptToEvaluateOnNewDocument',{identifier:script});script=undefined;
+    };
+    const open=(token:string,householdId:string,mobile:boolean)=>navigate('window.__expenseerSyntheticRead='+JSON.stringify({token,householdId,identityKey:String(++identity)})+';','/fixture-ui','Shared accounts',mobile);
+    const openManagement=(credentials:{bearer:string;csrf:string},role:'owner'|'target',mobile:boolean,discardFirstSuccess=false)=>navigate('window.__expenseerManagement='+JSON.stringify({...credentials,role,identityKey:String(++identity),discardFirstSuccess})+';','/fixture-management','Household management',mobile);
+    const fill=async(selector:string,value:string)=>{
+      await until(()=>evaluate<boolean>('Boolean(document.querySelector('+JSON.stringify(selector)+'))'),'field');
+      await evaluate('('+String((s:string,v:string)=>{const node=document.querySelector(s);if(!(node instanceof HTMLInputElement||node instanceof HTMLSelectElement))throw new Error('missing field');const proto=node instanceof HTMLSelectElement?HTMLSelectElement.prototype:HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(proto,'value')?.set?.call(node,v);node.dispatchEvent(new Event('input',{bubbles:true}));node.dispatchEvent(new Event('change',{bubbles:true}));})+')('+JSON.stringify(selector)+','+JSON.stringify(value)+')');
     };
     const text=(selector:string)=>evaluate<string>('document.querySelector('+JSON.stringify(selector)+')?.textContent??""');
     const click=async(selector:string)=>{
@@ -90,7 +98,7 @@ export async function withHouseholdBrowser(base:string,run:(driver:{
     const expectText=(selector:string,value:string)=>until(async()=>await text(selector)===value,'text');
     const expectAbsent=(selector:string)=>until(()=>evaluate<boolean>('!document.querySelector('+JSON.stringify(selector)+')'),'absent');
     const noOverflow=()=>until(()=>evaluate<boolean>('document.documentElement.scrollWidth<=innerWidth+1'),'layout');
-    await run({open,text,click,expectText,expectAbsent,noOverflow});
+    await run({open,openManagement,fill,text,click,expectText,expectAbsent,noOverflow});
   }finally{
     connection?.close();
     if(browser.pid){try{process.kill(-browser.pid,'SIGTERM');}catch{/* already stopped */}}
