@@ -120,16 +120,48 @@ export async function buildFxCatalogReference(client: PoolClient, scripts: reado
 type Reference = Awaited<ReturnType<typeof buildFxCatalogReference>>;
 
 /** Read-only check against an independent reference. It cannot approve release. */
-export async function attestFxCatalog(client: PoolClient, reference: Reference) {
+export async function attestFxCatalog(client: PoolClient, reference: Reference, diagnoseRestored = false) {
   requireFixture();
-  if (!isDeepStrictEqual(await capture(client),reference.catalog)) throw new Error('FX critical catalog mismatch.');
-  const { rows: [relation] } = await client.query<{ present: boolean }>(
-    "SELECT to_regclass('fx_rate_rehearsal.receipts') IS NOT NULL AS present");
-  if (!relation.present) throw new Error('FX rate receipt unavailable.');
-  const { rows } = await client.query(`SELECT release_id,script_hash,predecessor_hash,preimage_hash,postimage_hash
-    FROM fx_rate_rehearsal.receipts ORDER BY release_id`);
-  if (!isDeepStrictEqual(rows,[reference.receipt]) || await rateTree(client) !== reference.receipt.postimage_hash) {
-    throw new Error('FX rate receipt or CHECK postimage mismatch.');
+  let stage = 'capture';
+  try {
+    const actual = await capture(client);
+    stage = 'catalog';
+    if (!isDeepStrictEqual(actual,reference.catalog)) {
+      if (diagnoseRestored) {
+        const names = ['relations','columns','constraints','indexes','triggers','policies','rules','functions',
+          'relation-acl','column-acl','function-acl','table-rights','column-rights','function-rights'] as const;
+        for (const [index,group] of names.entries()) {
+          const expected = reference.catalog[index] ?? [];
+          const observed = actual[index] ?? [];
+          if (isDeepStrictEqual(expected,observed)) continue;
+          const first = Array.from({length: Math.max(expected.length,observed.length)},(_,i)=>i)
+            .find(i=>!isDeepStrictEqual(expected[i],observed[i])) ?? 0;
+          console.error(`FX_ATTEST_CATALOG group=${group} expected=${expected.length} actual=${observed.length} first=${first} expectedDigest=${hash(JSON.stringify(expected))} actualDigest=${hash(JSON.stringify(observed))}`);
+        }
+      }
+      throw new Error('FX critical catalog mismatch.');
+    }
+    stage = 'receipt-relation';
+    const { rows: [relation] } = await client.query<{ present: boolean }>(
+      "SELECT to_regclass('fx_rate_rehearsal.receipts') IS NOT NULL AS present");
+    if (!relation.present) throw new Error('FX rate receipt unavailable.');
+    stage = 'receipt';
+    const { rows } = await client.query(`SELECT release_id,script_hash,predecessor_hash,preimage_hash,postimage_hash
+      FROM fx_rate_rehearsal.receipts ORDER BY release_id`);
+    const receiptMatches = isDeepStrictEqual(rows,[reference.receipt]);
+    if (diagnoseRestored && !receiptMatches) {
+      console.error(`FX_ATTEST_RECEIPT expected=1 actual=${rows.length} expectedDigest=${hash(JSON.stringify([reference.receipt]))} actualDigest=${hash(JSON.stringify(rows))}`);
+    }
+    if (!receiptMatches) throw new Error('FX rate receipt or CHECK postimage mismatch.');
+    stage = 'postimage';
+    const currentPostimage = await rateTree(client);
+    if (currentPostimage !== reference.receipt.postimage_hash) {
+      if (diagnoseRestored) console.error(`FX_ATTEST_POSTIMAGE expectedDigest=${reference.receipt.postimage_hash} actualDigest=${currentPostimage}`);
+      throw new Error('FX rate receipt or CHECK postimage mismatch.');
+    }
+    return { criticalCatalogAttested: true, releaseReady: false } as const;
+  } catch (error) {
+    if (diagnoseRestored) console.error(`FX_ATTEST_STAGE failed=${stage}`);
+    throw error;
   }
-  return { criticalCatalogAttested: true, releaseReady: false } as const;
 }

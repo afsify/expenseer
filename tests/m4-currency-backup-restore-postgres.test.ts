@@ -106,7 +106,7 @@ test('isolated PostgreSQL backup and restore preserves complete currency v3 reco
     assert.ok(freshRateDefinition);
     assert.ok(fxReference);
     const trustedFxReference=fxReference;
-    const attest=(db:typeof pool)=>inTransaction(db,client=>attestFxCatalog(client,trustedFxReference),true);
+    const attest=(db:typeof pool)=>inTransaction(db,client=>attestFxCatalog(client,trustedFxReference,db===restored),true);
     await assert.rejects(attest(pool),{message:'FX critical catalog mismatch.'});
     const {rows:[absentFx]}=await pool.query(`SELECT
       to_regclass('public.foreign_currency_accounts') IS NULL AS accounts,
