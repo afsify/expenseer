@@ -10,10 +10,11 @@ const cash={...baseAccount,id:id(10),name:'Fictional cash',kind:'cash',openingMi
 const card={...baseAccount,version:2,id:id(11),name:'Fictional card',kind:'credit_card',openingMinor:'-5000',balanceMinor:'-4200'};
 const category={...owner,id:id(20),name:'Fictional expense',kind:'expense',archivedAt:null,version:2};
 const income={...category,id:id(21),name:'Fictional income',kind:'income'};
+const archivedCategory={...category,id:id(22),name:'Fictional archived expense',archivedAt:capturedAt};
 const baseTx={...owner,currencyCode:'INR',minorDigits:2,occurredAt,createdAt,voidedAt:null,notes:'=Fictional formula-looking note',version:1};
 const earned={...baseTx,id:id(30),kind:'income',accountId:cash.id,destinationId:null,categoryId:income.id,amountMinor:'500'};
 const transfer={...baseTx,id:id(31),kind:'transfer',accountId:cash.id,destinationId:card.id,categoryId:null,amountMinor:'1000'};
-const spent={...baseTx,id:id(32),kind:'expense',accountId:card.id,destinationId:null,categoryId:category.id,amountMinor:'200',version:4};
+const spent={...baseTx,id:id(32),kind:'expense',accountId:card.id,destinationId:null,categoryId:category.id,amountMinor:'200',version:7};
 const voided={...spent,id:id(33),amountMinor:'900',voidedAt:capturedAt,version:2};
 const labelOne={...owner,id:id(34),name:'=Fictional label'},labelTwo={...owner,id:id(35),name:'Fictional other label'};
 const linkOne={...owner,transactionId:spent.id,labelId:labelOne.id},linkTwo={...owner,transactionId:spent.id,labelId:labelTwo.id},linkThree={...owner,transactionId:voided.id,labelId:labelOne.id};
@@ -30,6 +31,13 @@ const emptyFilter={...owner,id:id(76),name:'Fictional empty filter',filters:{},v
 const rule={...owner,id:id(77),name:'Fictional category rule',needle:'=Fictional needle',kind:'expense',categoryId:category.id,version:3};
 const excluded={...owner,transactionId:spent.id,transactionVersion:2,actorId:owner.userId,excluded:true,changedAt:createdAt};
 const restored={...excluded,transactionVersion:4,excluded:false,changedAt:capturedAt};
+const header={...owner,transactionId:spent.id,kind:'expense',amountPaise:'200',originalCategoryId:category.id};
+const oldAmounts=[{categoryId:category.id,amountPaise:'50'},{categoryId:archivedCategory.id,amountPaise:'150'}];
+const currentAmounts=[{categoryId:category.id,amountPaise:'75'},{categoryId:archivedCategory.id,amountPaise:'125'}];
+const splitFirst={...owner,transactionId:spent.id,transactionVersion:5,actorId:owner.userId,allocations:oldAmounts,changedAt:createdAt};
+const splitClear={...splitFirst,transactionVersion:6,allocations:[],changedAt:capturedAt};
+const splitCurrent={...splitFirst,transactionVersion:7,allocations:currentAmounts,changedAt:capturedAt};
+const allocations=currentAmounts.map(a=>({...owner,transactionId:spent.id,kind:'expense',...a}));
 const foreignBase={...owner,kind:'cash',version:1,archivedAt:null,createdAt};
 const usd={...foreignBase,id:id(40),name:'Fictional USD',currencyCode:'USD',minorDigits:2,openingMinor:'10000'};
 const jpy={...foreignBase,id:id(41),name:'Fictional JPY',currencyCode:'JPY',minorDigits:0,openingMinor:'0'};
@@ -44,11 +52,11 @@ const statement={...owner,id:id(70),accountId:card.id,periodStart:'2026-01-01',p
   billedAmountPaise:'10003',billedPrincipalPaise:'9002',minimumDueAtIssuePaise:'1001'};
 const otherStatement={...statement,id:id(71),periodStart:'2026-02-01',periodEnd:'2026-02-28',dueDate:'2026-03-10',billedPrincipalPaise:null,minimumDueAtIssuePaise:null};
 const credit={...owner,id:id(72),accountId:card.id,statementId:statement.id,creditedDate:'2026-02-01',amountCreditedPaise:'4001'};
-const rows={accounts:[card,cash],categories:[income,category],transactions:[voided,spent,transfer,earned],labels:[labelTwo,labelOne],transactionLabels:[linkThree,linkTwo,linkOne],monthlyBudgets:[budget,otherBudget],savingsGoals:[goal],plannedPayments:[cancelledPayment,futurePayment,payment],recurringReminders:[reminder],transactionTemplates:[template],savedHistoryFilters:[emptyFilter,savedFilter],categoryRules:[rule],reportingExclusionEvents:[restored,excluded],foreignOpeningAccounts:[jpy,usd],foreignTransferRecords:[pair],
+const rows={accounts:[card,cash],categories:[income,category,archivedCategory],transactions:[voided,spent,transfer,earned],labels:[labelTwo,labelOne],transactionLabels:[linkThree,linkTwo,linkOne],monthlyBudgets:[budget,otherBudget],savingsGoals:[goal],plannedPayments:[cancelledPayment,futurePayment,payment],recurringReminders:[reminder],transactionTemplates:[template],savedHistoryFilters:[emptyFilter,savedFilter],categoryRules:[rule],reportingExclusionEvents:[restored,excluded],expenseCategorySplits:[header],expenseCategoryAllocations:[...allocations].reverse(),expenseCategorySplitEvents:[splitCurrent,splitClear,splitFirst],foreignOpeningAccounts:[jpy,usd],foreignTransferRecords:[pair],
   debts:[debt],repayments:[repayment],holdings:[otherHolding,holding],valuations:[valuation],statements:[otherStatement,statement],credits:[credit]};
-const inventory={workspace:1,accounts:2,categories:2,transactions:4,foreignOpeningAccounts:2,foreignTransferRecords:1,debts:1,repayments:1,holdings:2,valuations:1,statements:2,credits:1,
+const inventory={workspace:1,accounts:2,categories:3,transactions:4,foreignOpeningAccounts:2,foreignTransferRecords:1,debts:1,repayments:1,holdings:2,valuations:1,statements:2,credits:1,
   labels:2,transactionLabels:3,monthlyBudgets:2,savingsGoals:1,plannedPayments:3,recurringReminders:1,transactionTemplates:1,savedHistoryFilters:2,categoryRules:1,
-  reportingExclusionEvents:2,expenseCategorySplits:0,expenseCategoryAllocations:0,expenseCategorySplitEvents:0};
+  reportingExclusionEvents:2,expenseCategorySplits:1,expenseCategoryAllocations:2,expenseCategorySplitEvents:3};
 const input={scope:owner,workspace:{...owner,name:'Fictional workspace',currencyCode:'INR',locale:'en-IN',timeZone:'Asia/Kolkata',createdAt,showArchivedAccounts:true},
   capturedAt,manualAsOf:'2026-03-01',syntheticOnly:true,sameSnapshotConfirmed:true,inventoryMeasured:true,inventory,rows};
 const build=(change:Record<string,unknown>={})=>buildCombinedFinancialCandidate(owner,{...input,...change});
@@ -60,13 +68,14 @@ test('exact candidate namespaces preserve supplied records, immutable metadata, 
   assert.equal(d.completePersonalExport,false);assert.equal(d.completeForDeclaredInputInventory,true);assert.equal(d.actualNetWorthAvailable,false);assert.equal(d.mixedCurrencyTotalAvailable,false);
   assert.deepEqual(d.inventory,inventory);assert.equal(d.workspace.name,input.workspace.name);assert.equal(d.workspace.showArchivedAccounts,true);
   assert.ok(!body.includes(owner.workspaceId));
-  assert.ok(!JSON.stringify({...d,reportingExclusions:{...d.reportingExclusions,events:[]}}).includes(owner.userId));
+  assert.ok(!JSON.stringify({...d,reportingExclusions:{...d.reportingExclusions,events:[]},expenseCategorySplits:{...d.expenseCategorySplits,events:[]}}).includes(owner.userId));
   assert.deepEqual(d.inrLedger.accounts.map((a:{id:string;balanceMinor:string})=>[a.id,a.balanceMinor]),[[cash.id,'9500'],[card.id,'-4200']]);
-  assert.equal(d.inrLedger.accounts[0].createdAt,createdAt);assert.equal(d.inrLedger.categories.length,2);assert.ok(d.inrLedger.categories.every((c:Record<string,unknown>)=>!Object.hasOwn(c,'createdAt')));assert.equal(d.inrLedger.transactions.length,4);
+  assert.equal(d.inrLedger.accounts[0].createdAt,createdAt);assert.equal(d.inrLedger.categories.length,3);assert.ok(d.inrLedger.categories.every((c:Record<string,unknown>)=>!Object.hasOwn(c,'createdAt')));assert.equal(d.inrLedger.transactions.length,4);
   assert.deepEqual(d.inrLedger.labels,[{id:labelOne.id,name:labelOne.name},{id:labelTwo.id,name:labelTwo.name}]);
   assert.deepEqual(d.inrLedger.transactionLabels,[{transactionId:spent.id,labelId:labelOne.id},{transactionId:spent.id,labelId:labelTwo.id},{transactionId:voided.id,labelId:labelOne.id}]);
   const strip=(r:Record<string,unknown>)=>Object.fromEntries(Object.entries(r).filter(([k])=>k!=='workspaceId'&&k!=='userId'));
   assert.deepEqual(d.planning,{currencyCode:'INR',minorDigits:2,monthlyBudgets:[otherBudget,budget].map(strip),savingsGoals:[goal].map(strip),plannedPayments:[payment,futurePayment,cancelledPayment].map(strip),recurringReminders:[reminder].map(strip),transactionTemplates:[template].map(strip)});
+  assert.deepEqual(d.expenseCategorySplits,{headers:[header].map(strip),allocations:allocations.map(strip),events:[splitFirst,splitClear,splitCurrent].map(strip)});
   assert.deepEqual(d.reportingExclusions.events,[excluded,restored].map(strip));
   assert.deepEqual(d.reportingExclusions.current,[earned,transfer,spent,voided].map(t=>({transactionId:t.id,version:t.version,excluded:false,eligible:t.kind==='expense'&&t.voidedAt===null})));
   assert.deepEqual(d.preferences,{savedHistoryFilters:[savedFilter,emptyFilter].map(strip),categoryRules:[rule].map(strip)});
@@ -81,7 +90,7 @@ test('exact candidate namespaces preserve supplied records, immutable metadata, 
   assert.equal(build(),body);
 });
 
-test('every inventory and explicit zero for unmodeled tables is required; never fill unknown counts with zero',()=>{
+test('every declared inventory count is required; never fill unknown or missing counts with zero',()=>{
   for(const key of Object.keys(inventory) as (keyof typeof inventory)[]){
     assert.throws(()=>build({inventory:{...inventory,[key]:inventory[key]+1}}));
     const incomplete:Record<string,unknown>={...inventory};delete incomplete[key];
@@ -171,6 +180,23 @@ test('reporting event history uses revision order and retains later edits or voi
   assert.deepEqual(t.reportingExclusions.current.find((x:{transactionId:string})=>x.transactionId===transfer.id),{transactionId:transfer.id,version:3,excluded:true,eligible:false});
 });
 
+test('split header, exact allocations and immutable history reconcile without applying report totals',()=>{
+  for(const patch of [{amountPaise:'201'},{originalCategoryId:id(99)},{kind:'income'},{transactionId:id(99)}])
+    assert.throws(()=>build({rows:{...rows,expenseCategorySplits:[{...header,...patch}]}}));
+  for(const patch of [{categoryId:id(99)},{categoryId:income.id},{amountPaise:'76'},{transactionId:id(99)}])
+    assert.throws(()=>build({rows:{...rows,expenseCategoryAllocations:[{...allocations[0],...patch},allocations[1]]}}));
+  for(const patch of [{actorId:other.userId},{transactionVersion:4},{transactionVersion:8},{allocations:[]},{allocations:[{}]},{allocations:[...oldAmounts].reverse()},
+    {allocations:[oldAmounts[0],oldAmounts[0]]},{allocations:[{...oldAmounts[0],amountPaise:'0'},oldAmounts[1]]},{allocations:[{...oldAmounts[0],categoryId:id(99)},oldAmounts[1]]}])
+    assert.throws(()=>build({rows:{...rows,expenseCategorySplitEvents:[{...splitFirst,...patch},splitClear,splitCurrent]}}));
+  assert.throws(()=>build({rows:{...rows,expenseCategorySplitEvents:[splitFirst,{...splitCurrent,transactionVersion:6},splitCurrent]}})); // changed amount or identical consecutive replacement rejected
+  assert.throws(()=>build({rows:{...rows,expenseCategorySplitEvents:[splitFirst,splitClear,{...splitCurrent,allocations:oldAmounts}]}}));
+  assert.throws(()=>build({rows:{...rows,expenseCategorySplitEvents:[]},inventory:{...inventory,expenseCategorySplitEvents:0}}));
+  const historicalDifferent={...splitFirst,allocations:[{categoryId:category.id,amountPaise:'20'},{categoryId:archivedCategory.id,amountPaise:'80'}]};
+  assert.deepEqual(doc({rows:{...rows,expenseCategorySplitEvents:[historicalDifferent,splitClear,splitCurrent]}}).expenseCategorySplits.events[0].allocations,historicalDifferent.allocations);
+  const clear=doc({rows:{...rows,expenseCategorySplits:[],expenseCategoryAllocations:[],expenseCategorySplitEvents:[splitFirst,splitClear]},inventory:{...inventory,expenseCategorySplits:0,expenseCategoryAllocations:0,expenseCategorySplitEvents:2}});
+  assert.deepEqual(clear.expenseCategorySplits.headers,[]);assert.deepEqual(clear.expenseCategorySplits.events,[splitFirst,splitClear].map(({workspaceId,userId,...rest})=>{void workspaceId;void userId;return rest;}));
+});
+
 test('rejects invalid dates, orphan manual records, overpayment, card overlap and non-card references',()=>{
   assert.throws(()=>build({manualAsOf:'2026-03-02'}));assert.throws(()=>build({capturedAt:'2026-02-30T00:00:00.000Z'}));
   assert.throws(()=>build({rows:{...rows,repayments:[{...repayment,debtId:id(99)}]}}));
@@ -186,7 +212,7 @@ test('rejects invalid dates, orphan manual records, overpayment, card overlap an
 });
 
 test('all empty included domains still require explicit inventories; deterministic sorting and immutable inputs',()=>{
-  const empty={accounts:[],categories:[],transactions:[],labels:[],transactionLabels:[],monthlyBudgets:[],savingsGoals:[],plannedPayments:[],recurringReminders:[],transactionTemplates:[],savedHistoryFilters:[],categoryRules:[],reportingExclusionEvents:[],foreignOpeningAccounts:[],foreignTransferRecords:[],debts:[],repayments:[],holdings:[],valuations:[],statements:[],credits:[]};
+  const empty={accounts:[],categories:[],transactions:[],labels:[],transactionLabels:[],monthlyBudgets:[],savingsGoals:[],plannedPayments:[],recurringReminders:[],transactionTemplates:[],savedHistoryFilters:[],categoryRules:[],reportingExclusionEvents:[],expenseCategorySplits:[],expenseCategoryAllocations:[],expenseCategorySplitEvents:[],foreignOpeningAccounts:[],foreignTransferRecords:[],debts:[],repayments:[],holdings:[],valuations:[],statements:[],credits:[]};
   const zero={...inventory,...Object.fromEntries(Object.keys(empty).map(k=>[k,0]))};
   const d=doc({rows:empty,inventory:zero});assert.deepEqual(d.inrLedger.accounts,[]);assert.deepEqual(d.foreignAccountProjections,[]);assert.deepEqual(d.manualDebt.projections,[]);
   assert.deepEqual(d.manualInvestment.holdings,[]);assert.deepEqual(d.manualCard.projections,[]);assert.equal(d.completePersonalExport,false);

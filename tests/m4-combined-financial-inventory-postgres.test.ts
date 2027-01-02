@@ -8,6 +8,7 @@ import { database,inTransaction } from '../server/db.ts';
 import { migrate } from '../server/migrate.ts';
 import { createAccount,categories } from '../server/model.ts';
 import type { Scope } from '../server/model.ts';
+import { expenseCategorySplitService } from '../server/m3/expense-category-split-service.ts';
 import { setReportingExclusion,readReportingExclusion } from '../server/m2/reporting-exclusions.ts';
 import { createTransaction,updateTransaction,voidTransaction } from '../server/ledger.ts';
 import { readPersonalCsv } from '../server/m2/personal-export.ts';
@@ -21,7 +22,7 @@ import type { PoolClient } from 'pg';
 
 test('combined financial inventory uses one independent disposable read-only workspace snapshot',async()=>{
   assert.equal(process.env.CI,'true');assert.equal(process.env.GITHUB_ACTIONS,'true');assert.equal(process.env.GITHUB_REF_TYPE,'branch');
-  assert.equal(process.env.GITHUB_REF,'refs/heads/m4-combined-financial-v4-reporting-exclusions-qualification');
+  assert.equal(process.env.GITHUB_REF,'refs/heads/m4-combined-financial-v4-split-history-qualification');
   assert.equal(process.env.EXPENSEER_CI_M4_COMBINED_INVENTORY,'1');
   const url=localDatabaseUrl(process.env.TEST_DATABASE_URL,'expenseer_test'),target=new URL(url);
   assert.equal(target.hostname,'127.0.0.1');assert.equal(target.port,'55432');assert.equal(target.username,'expenseer_test');assert.match(target.password,/^[A-F0-9]{48}$/);
@@ -275,18 +276,70 @@ test('combined financial inventory uses one independent disposable read-only wor
     await inTransaction(pool,c=>setReportingExclusion(c,{workspaceId:actorOwner.workspaceId,userId:otherOwner.userId},actorTx.id,{excluded:true,version:actorTx.version}));
     assert.equal((await inTransaction(pool,c=>probeCombinedInventoryInSnapshot(c,actorOwner),true)).reportingExclusionEvents,1);
     await assert.rejects(readCombinedCandidate(pool,actorOwner),{code:'combined_candidate_unavailable'});
-    // Remaining split audit events still prevent a fresh candidate.
+    // Real split write service records exact history. Current and previous
+    // allocations stay distinct through replacement, clear and reapply.
+    const splitService=expenseCategorySplitService(pool,{hosted:false,localTest:true,enabled:true});
+    const alternate=(await categories(pool,ledgerOwner.workspaceId)).find(c=>c.kind==='expense'&&c.id!==category.id)!;assert.ok(alternate);
+    const firstAmounts=[{categoryId:category.id,amountPaise:'50'},{categoryId:alternate.id,amountPaise:'150'}].sort((a,b)=>a.categoryId.localeCompare(b.categoryId));
+    const secondAmounts=[{categoryId:category.id,amountPaise:'75'},{categoryId:alternate.id,amountPaise:'125'}].sort((a,b)=>a.categoryId.localeCompare(b.categoryId));
+    const firstVersion=spent.version+3;
+    await assert.rejects(splitService.replace(empty,randomUUID(),{transactionId:spent.id,version:firstVersion,allocations:firstAmounts}),{code:'not_found'});
     await inTransaction(pool,async client=>{
       const initial=await probeCombinedInventoryInSnapshot(client,ledgerOwner);assert.equal(initial.expenseCategorySplitEvents,0);
-      await inTransaction(pool,async writer=>{
-        await writer.query('UPDATE public.transactions SET version=version+1 WHERE workspace_id=$1 AND id=$2',[ledgerOwner.workspaceId,spent.id]);
-        await writer.query('INSERT INTO public.expense_category_split_events(workspace_id,transaction_id,transaction_version,actor_id,allocations) VALUES($1,$2,$3,$4,\'[]\'::jsonb)',[ledgerOwner.workspaceId,spent.id,spent.version+4,ledgerOwner.userId]);
-      });
-      const pinned=JSON.parse(await readCombinedCandidateInSnapshot(client,ledgerOwner));assert.deepEqual(pinned.inventory,initial);assert.deepEqual(pinned.reportingExclusions,exclusions.reportingExclusions);
+      const key=randomUUID(),payload={transactionId:spent.id,version:firstVersion,allocations:firstAmounts};
+      const first=await splitService.replace(ledgerOwner,key,payload);assert.ok(first.changed);assert.equal(first.version,firstVersion+1);
+      assert.deepEqual(await splitService.replace(ledgerOwner,key,payload),first);
+      await assert.rejects(splitService.replace(ledgerOwner,randomUUID(),payload),{code:'stale_version'});
+      const pinned=JSON.parse(await readCombinedCandidateInSnapshot(client,ledgerOwner));assert.deepEqual(pinned.inventory,initial);assert.deepEqual(pinned.expenseCategorySplits,{headers:[],allocations:[],events:[]});
     },true);
+    const second=await splitService.replace(ledgerOwner,randomUUID(),{transactionId:spent.id,version:firstVersion+1,allocations:secondAmounts});assert.equal(second.version,firstVersion+2);
+    const cleared=await splitService.clear(ledgerOwner,randomUUID(),{transactionId:spent.id,version:second.version});assert.equal(cleared.version,firstVersion+3);
+    const clearDoc=JSON.parse(await readCombinedCandidate(pool,ledgerOwner));
+    assert.equal(clearDoc.inventory.expenseCategorySplits,0);assert.equal(clearDoc.inventory.expenseCategoryAllocations,0);assert.equal(clearDoc.inventory.expenseCategorySplitEvents,3);
+    assert.deepEqual(clearDoc.expenseCategorySplits.events.map((e:{allocations:unknown})=>e.allocations),[firstAmounts,secondAmounts,[]]);
+    const reapplied=await splitService.replace(ledgerOwner,randomUUID(),{transactionId:spent.id,version:cleared.version,allocations:firstAmounts});assert.equal(reapplied.version,firstVersion+4);
+    // An archived allocation category remains historical data, not an invitation to edit it.
+    await pool.query('UPDATE public.categories SET archived_at=$3,version=version+1 WHERE workspace_id=$1 AND id=$2',[ledgerOwner.workspaceId,alternate.id,archive]);
+    const splitDoc=JSON.parse(await readCombinedCandidate(pool,ledgerOwner));
+    assert.equal(splitDoc.inventory.expenseCategorySplits,1);assert.equal(splitDoc.inventory.expenseCategoryAllocations,2);assert.equal(splitDoc.inventory.expenseCategorySplitEvents,4);
+    assert.deepEqual(splitDoc.expenseCategorySplits.headers,[{transactionId:spent.id,kind:'expense',amountPaise:'200',originalCategoryId:category.id}]);
+    assert.deepEqual(splitDoc.expenseCategorySplits.allocations,firstAmounts.map(a=>({transactionId:spent.id,kind:'expense',...a})));
+    const actualSplitEvents=(await pool.query(`SELECT transaction_id AS "transactionId",transaction_version AS "transactionVersion",actor_id AS "actorId",allocations,
+      to_char(changed_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "changedAt" FROM public.expense_category_split_events WHERE workspace_id=$1 ORDER BY transaction_id,transaction_version`,[ledgerOwner.workspaceId])).rows;
+    assert.deepEqual(splitDoc.expenseCategorySplits.events,actualSplitEvents);
+    assert.deepEqual(actualSplitEvents.map(e=>[e.transactionVersion,e.actorId,e.allocations]),[[firstVersion+1,ledgerOwner.userId,firstAmounts],[firstVersion+2,ledgerOwner.userId,secondAmounts],[firstVersion+3,ledgerOwner.userId,[]],[firstVersion+4,ledgerOwner.userId,firstAmounts]]);
+    assert.deepEqual((await splitService.read(ledgerOwner,spent.id)).allocations,firstAmounts);
+    assert.deepEqual(splitDoc.inrLedger.accounts,exclusions.inrLedger.accounts);
+    assert.deepEqual(splitDoc.reportingExclusions.events,exclusions.reportingExclusions.events);
+    assert.equal(splitDoc.releaseReady,false);assert.equal(splitDoc.completePersonalExport,false);
+    // Malformed JSON accepted by the storage shape constraint cannot pass the candidate.
+    await pool.query("UPDATE public.expense_category_split_events SET allocations='[{}]'::jsonb WHERE workspace_id=$1 AND transaction_id=$2 AND transaction_version=$3",[ledgerOwner.workspaceId,spent.id,reapplied.version]);
     await assert.rejects(readCombinedCandidate(pool,ledgerOwner),{code:'combined_candidate_unavailable'});
+    await pool.query('UPDATE public.expense_category_split_events SET allocations=$4::jsonb WHERE workspace_id=$1 AND transaction_id=$2 AND transaction_version=$3',[ledgerOwner.workspaceId,spent.id,reapplied.version,JSON.stringify(firstAmounts)]);
+    await pool.query('DELETE FROM public.expense_category_split_events WHERE workspace_id=$1 AND transaction_id=$2 AND transaction_version=$3',[ledgerOwner.workspaceId,spent.id,reapplied.version]);
+    await assert.rejects(readCombinedCandidate(pool,ledgerOwner),{code:'combined_candidate_unavailable'});
+    // Separate ordinary active split followed by a legitimate void retains exact allocations.
+    const splitVoidOwner=await owner(),splitVoidAccount=await makeAccount(splitVoidOwner,'Fictional split void cash','cash','10.00');
+    const splitVoidCategories=(await categories(pool,splitVoidOwner.workspaceId)).filter(c=>c.kind==='expense');assert.ok(splitVoidCategories.length>=2);
+    const splitVoidTx=await inTransaction(pool,c=>createTransaction(c,splitVoidOwner.workspaceId,{kind:'expense',accountId:splitVoidAccount.id,categoryId:splitVoidCategories[0].id,amount:'2.00',occurredAt:'2026-08-02T00:00:00.000Z',notes:'Fictional void split'}));
+    const voidAmounts=[{categoryId:splitVoidCategories[0].id,amountPaise:'80'},{categoryId:splitVoidCategories[1].id,amountPaise:'120'}].sort((a,b)=>a.categoryId.localeCompare(b.categoryId));
+    const beforeVoid=await splitService.replace(splitVoidOwner,randomUUID(),{transactionId:splitVoidTx.id,version:splitVoidTx.version,allocations:voidAmounts});
+    await inTransaction(pool,c=>voidTransaction(c,splitVoidOwner.workspaceId,splitVoidTx.id,beforeVoid.version));
+    const afterVoid=JSON.parse(await readCombinedCandidate(pool,splitVoidOwner));assert.equal(afterVoid.expenseCategorySplits.events.length,1);
+    assert.deepEqual((await splitService.read(splitVoidOwner,splitVoidTx.id)).allocations,voidAmounts);assert.equal((await splitService.read(splitVoidOwner,splitVoidTx.id)).editable,false);
+    // Same-workspace other actor cannot be exported or treated as a zero count.
+    const splitActorOwner=await owner(),splitOtherOwner=await owner(),splitActorAccount=await makeAccount(splitActorOwner,'Fictional split actor cash','cash','10.00');
+    const actorCategories=(await categories(pool,splitActorOwner.workspaceId)).filter(c=>c.kind==='expense');assert.ok(actorCategories.length>=2);
+    const splitActorTx=await inTransaction(pool,c=>createTransaction(c,splitActorOwner.workspaceId,{kind:'expense',accountId:splitActorAccount.id,categoryId:actorCategories[0].id,amount:'1.00',occurredAt:'2026-08-02T00:00:00.000Z',notes:'Fictional split actor'}));
+    assert.equal(JSON.parse(await readCombinedCandidate(pool,splitActorOwner)).inventory.expenseCategorySplitEvents,0);
+    await pool.query('UPDATE public.memberships SET workspace_id=$1 WHERE user_id=$2',[splitActorOwner.workspaceId,splitOtherOwner.userId]);
+    const actorAmounts=[{categoryId:actorCategories[0].id,amountPaise:'40'},{categoryId:actorCategories[1].id,amountPaise:'60'}];
+    await splitService.replace({workspaceId:splitActorOwner.workspaceId,userId:splitOtherOwner.userId},randomUUID(),{transactionId:splitActorTx.id,version:splitActorTx.version,allocations:actorAmounts});
+    const actorCounts=await inTransaction(pool,c=>probeCombinedInventoryInSnapshot(c,splitActorOwner),true);
+    assert.equal(actorCounts.expenseCategorySplitEvents,1);assert.equal(actorCounts.reportingExclusionEvents,0);
+    await assert.rejects(readCombinedCandidate(pool,splitActorOwner),{code:'combined_candidate_unavailable'});
     const unrelated=await inTransaction(pool,c=>probeCombinedInventoryInSnapshot(c,empty),true);
-    assert.equal(unrelated.labels,0);assert.equal(unrelated.transactionLabels,0);assert.equal(unrelated.monthlyBudgets,0);assert.equal(unrelated.savingsGoals,0);assert.equal(unrelated.plannedPayments,0);assert.equal(unrelated.recurringReminders,0);assert.equal(unrelated.transactionTemplates,0);assert.equal(unrelated.savedHistoryFilters,0);assert.equal(unrelated.categoryRules,0);assert.equal(unrelated.reportingExclusionEvents,0);assert.equal(unrelated.expenseCategorySplitEvents,0);
+    assert.equal(unrelated.labels,0);assert.equal(unrelated.transactionLabels,0);assert.equal(unrelated.monthlyBudgets,0);assert.equal(unrelated.savingsGoals,0);assert.equal(unrelated.plannedPayments,0);assert.equal(unrelated.recurringReminders,0);assert.equal(unrelated.transactionTemplates,0);assert.equal(unrelated.savedHistoryFilters,0);assert.equal(unrelated.categoryRules,0);assert.equal(unrelated.reportingExclusionEvents,0);assert.equal(unrelated.expenseCategorySplitEvents,0);assert.equal(unrelated.expenseCategorySplits,0);assert.equal(unrelated.expenseCategoryAllocations,0);
     assert.equal(await readPersonalCsv(pool,empty),beforeSchemas);
   }finally{await pool.end();}
 });

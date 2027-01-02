@@ -60,6 +60,13 @@ const categoryRule=scope.extend({id,name:storedText(60),needle:storedText(120),k
 // Immutable reporting status evidence. Version order is authoritative; the
 // transaction can legitimately have later edits or a void after any event.
 const reportingExclusionEvent=scope.extend({transactionId:id,transactionVersion:version.refine(v=>v>1),actorId:id,excluded:z.boolean(),changedAt:timestamp});
+// Current split storage and immutable historical allocation snapshots.
+// No persisted version or timestamp on header/allocation rows.
+const expenseSplit=scope.extend({transactionId:id,kind:z.literal('expense'),amountPaise:positive,originalCategoryId:id});
+const expenseAllocation=scope.extend({transactionId:id,categoryId:id,kind:z.literal('expense'),amountPaise:positive});
+const historicalAllocation=z.strictObject({categoryId:id,amountPaise:positive});
+const splitEvent=scope.extend({transactionId:id,transactionVersion:version.refine(v=>v>1),actorId:id,
+  allocations:z.array(historicalAllocation).max(8),changedAt:timestamp});
 const foreignAccount=scope.extend({id,name,kind:z.enum(accountKinds),currencyCode:currency,minorDigits:digits,openingMinor:signed,version,archivedAt:timestamp.nullable(),createdAt:timestamp});
 const foreignTransfer=scope.extend({id,sourceId:id,targetId:id,sourceCurrency:currency,targetCurrency:currency,sourceDigits:digits,targetDigits:digits,
   debitMinor:negative,creditMinor:positive,rateTargetMajorPerSourceMajor:z.string().max(22),rounded:z.boolean(),occurredAt:timestamp,recordedAt:timestamp});
@@ -69,7 +76,7 @@ const holding=scope.extend({id,label:name,acquiredDate:date,historicalCostPaise:
 const valuation=scope.extend({id,holdingId:id,date,recordedValuePaise:nonnegative});
 const statement=scope.extend({id,accountId:id,periodStart:date,periodEnd:date,dueDate:date,billedAmountPaise:nonnegative,billedPrincipalPaise:nonnegative.nullable(),minimumDueAtIssuePaise:nonnegative.nullable()});
 const credit=scope.extend({id,accountId:id,statementId:id,creditedDate:date,amountCreditedPaise:positive});
-const caps={accounts:1000,categories:1000,transactions:5000,labels:1000,transactionLabels:50000,monthlyBudgets:10000,savingsGoals:1000,plannedPayments:5000,recurringReminders:5000,transactionTemplates:5000,savedHistoryFilters:10,categoryRules:10,reportingExclusionEvents:20000,foreignOpeningAccounts:1000,foreignTransferRecords:1000,
+const caps={accounts:1000,categories:1000,transactions:5000,labels:1000,transactionLabels:50000,monthlyBudgets:10000,savingsGoals:1000,plannedPayments:5000,recurringReminders:5000,transactionTemplates:5000,savedHistoryFilters:10,categoryRules:10,reportingExclusionEvents:20000,expenseCategorySplits:5000,expenseCategoryAllocations:40000,expenseCategorySplitEvents:20000,foreignOpeningAccounts:1000,foreignTransferRecords:1000,
   debts:100,repayments:1000,holdings:100,valuations:1000,statements:120,credits:1000} as const;
 const count=(max:number)=>z.number().int().min(0).max(max);
 const inventory=z.strictObject({
@@ -79,9 +86,9 @@ const inventory=z.strictObject({
   foreignOpeningAccounts:count(caps.foreignOpeningAccounts),foreignTransferRecords:count(caps.foreignTransferRecords),
   debts:count(caps.debts),repayments:count(caps.repayments),holdings:count(caps.holdings),valuations:count(caps.valuations),
   statements:count(caps.statements),credits:count(caps.credits),
-  // These existing personal-data tables are NOT in v2/v3 or this candidate.
-  // A complete candidate cannot be produced if any is nonempty or unmeasured.
-  expenseCategorySplits:z.literal(0),expenseCategoryAllocations:z.literal(0),expenseCategorySplitEvents:z.literal(0),
+  // All declared table counts are independently measured by the fixture
+  // reader. This is NOT an authorization, backup or release contract.
+  expenseCategorySplits:count(caps.expenseCategorySplits),expenseCategoryAllocations:count(caps.expenseCategoryAllocations),expenseCategorySplitEvents:count(caps.expenseCategorySplitEvents),
 });
 const rows=z.strictObject({accounts:z.array(account).max(caps.accounts),categories:z.array(category).max(caps.categories),transactions:z.array(transaction).max(caps.transactions),
   labels:z.array(label).max(caps.labels),transactionLabels:z.array(transactionLabel).max(caps.transactionLabels),
@@ -89,6 +96,7 @@ const rows=z.strictObject({accounts:z.array(account).max(caps.accounts),categori
   recurringReminders:z.array(recurringReminder).max(caps.recurringReminders),transactionTemplates:z.array(transactionTemplate).max(caps.transactionTemplates),
   savedHistoryFilters:z.array(savedHistoryFilter).max(caps.savedHistoryFilters),categoryRules:z.array(categoryRule).max(caps.categoryRules),
   reportingExclusionEvents:z.array(reportingExclusionEvent).max(caps.reportingExclusionEvents),
+  expenseCategorySplits:z.array(expenseSplit).max(caps.expenseCategorySplits),expenseCategoryAllocations:z.array(expenseAllocation).max(caps.expenseCategoryAllocations),expenseCategorySplitEvents:z.array(splitEvent).max(caps.expenseCategorySplitEvents),
   foreignOpeningAccounts:z.array(foreignAccount).max(caps.foreignOpeningAccounts),foreignTransferRecords:z.array(foreignTransfer).max(caps.foreignTransferRecords),
   debts:z.array(debt).max(caps.debts),repayments:z.array(repayment).max(caps.repayments),holdings:z.array(holding).max(caps.holdings),
   valuations:z.array(valuation).max(caps.valuations),statements:z.array(statement).max(caps.statements),credits:z.array(credit).max(caps.credits)});
@@ -102,7 +110,7 @@ function withoutScope<T extends Owner>(row:T){const {workspaceId,userId,...field
 function mapById<T extends {id:string}>(items:T[]){return new Map(items.map(x=>[x.id,x]));}
 
 /** A deterministic narrow combined candidate. No false claim of complete
- * personal export: explicitly requires zero unmodeled feature counts and does
+ * personal export: validates all declared feature counts and does
  * not prove independently observed completeness, schema readiness, operational
  * recovery, economic-item nonoverlap or authorization. Operational/security
  * records (auth, session, credentials, grants, idempotency responses) are not
@@ -114,7 +122,7 @@ export function buildCombinedFinancialCandidate(rawOwner:unknown,rawInput:unknow
   if(item.manualAsOf>item.capturedAt.slice(0,10))fail();
   for(const key of Object.keys(caps) as (keyof typeof caps)[]){
     const list=item.rows[key];
-    if(list.length!==item.inventory[key]||new Set(list.map(r=>'id' in r?r.id:'transactionVersion' in r?r.transactionId+':'+r.transactionVersion:'transactionId' in r?r.transactionId+':'+r.labelId:r.month+':'+r.categoryId)).size!==list.length)fail();
+    if(list.length!==item.inventory[key]||new Set(list.map(r=>'id' in r?r.id:'transactionVersion' in r?r.transactionId+':'+r.transactionVersion:'transactionId' in r?('labelId' in r?r.transactionId+':'+r.labelId:'categoryId' in r?r.transactionId+':'+r.categoryId:r.transactionId):r.month+':'+r.categoryId)).size!==list.length)fail();
     for(const row of list)same(owner,row);
   }
   const r=item.rows,accounts=mapById(r.accounts),categories=mapById(r.categories),balances=new Map(r.accounts.map(a=>[a.id,BigInt(a.openingMinor)]));
@@ -137,6 +145,44 @@ export function buildCombinedFinancialCandidate(rawOwner:unknown,rawInput:unknow
       ||(event.transactionVersion===tx.version&&(tx.kind!=='expense'||tx.voidedAt!==null)))fail();
     exclusionState.set(event.transactionId,event.excluded);
   }
+  const splitHeaders=new Map(r.expenseCategorySplits.map(h=>[h.transactionId,h]));
+  const allocationsByTransaction=new Map<string,z.infer<typeof expenseAllocation>[]>();
+  const orderedAllocations=[...r.expenseCategoryAllocations].sort((a,b)=>a.transactionId.localeCompare(b.transactionId)||a.categoryId.localeCompare(b.categoryId));
+  for(const allocation of orderedAllocations){
+    if(!splitHeaders.has(allocation.transactionId)||categories.get(allocation.categoryId)?.kind!=='expense')fail();
+    const list=allocationsByTransaction.get(allocation.transactionId)??[];list.push(allocation);allocationsByTransaction.set(allocation.transactionId,list);
+  }
+  const shape=(list:readonly {categoryId:string;amountPaise:string}[])=>list.map(a=>({categoryId:a.categoryId,amountPaise:a.amountPaise}));
+  function sumAllocations(list:readonly {categoryId:string;amountPaise:string}[]){
+    if(list.length<2||list.length>8||new Set(list.map(a=>a.categoryId)).size!==list.length||list.some(a=>categories.get(a.categoryId)?.kind!=='expense'))fail();
+    const total=list.reduce((sum,a)=>sum+BigInt(a.amountPaise),0n);
+    if(total>MAX_PAISE)fail();return total.toString();
+  }
+  for(const header of splitHeaders.values()){
+    const tx=transactions.get(header.transactionId);
+    if(!tx||tx.kind!=='expense'||tx.categoryId!==header.originalCategoryId||tx.amountMinor!==header.amountPaise
+      ||categories.get(header.originalCategoryId)?.kind!=='expense'||sumAllocations(allocationsByTransaction.get(header.transactionId)??[])!==header.amountPaise)fail();
+  }
+  const splitEvents=[...r.expenseCategorySplitEvents].sort((a,b)=>a.transactionId.localeCompare(b.transactionId)||a.transactionVersion-b.transactionVersion);
+  const exclusionRevisions=new Set(exclusionEvents.map(e=>e.transactionId+':'+e.transactionVersion));
+  const latestSplit=new Map<string,z.infer<typeof historicalAllocation>[]>();
+  for(const event of splitEvents){
+    const tx=transactions.get(event.transactionId),prior=latestSplit.get(event.transactionId)??[];
+    if(event.actorId!==owner.userId||!tx||event.transactionVersion>tx.version||exclusionRevisions.has(event.transactionId+':'+event.transactionVersion)
+      ||(event.transactionVersion===tx.version&&(tx.kind!=='expense'||tx.voidedAt!==null)))fail();
+    if(event.allocations.length){
+      const total=sumAllocations(event.allocations);
+      // Existing writer persists category-id order; no normalization of historical evidence.
+      if(event.allocations.some((a,i)=>i>0&&a.categoryId.localeCompare(event.allocations[i-1].categoryId)<=0))fail();
+      // Header pins amount until a clear. Amount can change only after clear.
+      if(prior.length&&(sumAllocations(prior)!==total||JSON.stringify(prior)===JSON.stringify(event.allocations)))fail();
+    }else if(!prior.length)fail();
+    latestSplit.set(event.transactionId,event.allocations);
+  }
+  for(const [txId,latest] of latestSplit){
+    if((latest.length>0)!==splitHeaders.has(txId)||JSON.stringify(latest)!==JSON.stringify(shape(allocationsByTransaction.get(txId)??[])))fail();
+  }
+  for(const header of splitHeaders.values())if(!latestSplit.has(header.transactionId))fail();
   // Exact existing read state, not report aggregation or an event replay.
   const reportingExclusions=order(r.transactions).map(t=>({transactionId:t.id,version:t.version,excluded:exclusionState.get(t.id)??false,
     eligible:t.kind==='expense'&&t.voidedAt===null}));
@@ -186,6 +232,7 @@ export function buildCombinedFinancialCandidate(rawOwner:unknown,rawInput:unknow
     planning:{currencyCode:'INR' as const,minorDigits:2 as const,monthlyBudgets:[...r.monthlyBudgets].sort((a,b)=>a.month.localeCompare(b.month)||a.categoryId.localeCompare(b.categoryId)).map(withoutScope),
       savingsGoals:order(r.savingsGoals).map(withoutScope),plannedPayments:order(r.plannedPayments).map(withoutScope),recurringReminders:order(r.recurringReminders).map(withoutScope),transactionTemplates:order(r.transactionTemplates).map(withoutScope)},
     reportingExclusions:{events:exclusionEvents.map(withoutScope),current:reportingExclusions},
+    expenseCategorySplits:{headers:[...r.expenseCategorySplits].sort((a,b)=>a.transactionId.localeCompare(b.transactionId)).map(withoutScope),allocations:orderedAllocations.map(withoutScope),events:splitEvents.map(withoutScope)},
     preferences:{savedHistoryFilters:order(r.savedHistoryFilters).map(withoutScope),categoryRules:order(r.categoryRules).map(withoutScope)},
     foreignOpeningAccounts:order(r.foreignOpeningAccounts).map(withoutScope),foreignTransferRecords:order(r.foreignTransferRecords).map(withoutScope),foreignAccountProjections:foreignProjections,
     manualDebt:{currencyCode:'INR' as const,minorDigits:2 as const,debts:order(r.debts).map(withoutScope),repayments:order(r.repayments).map(withoutScope),projections:debtProjections},
