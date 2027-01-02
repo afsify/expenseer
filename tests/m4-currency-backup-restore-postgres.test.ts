@@ -197,6 +197,8 @@ test('isolated PostgreSQL backup and restore preserves complete currency v3 reco
     }
 
     if(!isDeepStrictEqual(sourceMetadata.constraints,restoredMetadata.constraints)){
+      const rateFixtureId=pair.id;
+      const firstActor=first.scope;
       // public is fixed by the metadata query. Pair independently of ordering.
       const key=(row:{relname:string;conname:string})=>JSON.stringify([row.relname,row.conname]);
       const before=new Map(sourceMetadata.constraints.map(row=>[key(row),row]));
@@ -284,6 +286,73 @@ test('isolated PostgreSQL backup and restore preserves complete currency v3 reco
                 ' operatorsEqual='+identityEqual(left.operator_ids,right.operator_ids)+
                 ' functionsEqual='+identityEqual(left.function_ids,right.function_ids)+
                 ' typesEqual='+identityEqual(left.type_ids,right.type_ids));
+              if(mismatches.length===1&&unpaired.length===0&&alias==='transfer-rate'
+                  &&pair.relname==='foreign_currency_transfer_records'
+                  &&pair.conname==='foreign_currency_transfer_records_rate_target_per_source_check'){
+                const allowedTags=new Set(['BOOLEXPR','OPEXPR','FUNCEXPR','RELABELTYPE','COERCEVIAIO','CONST','VAR']);
+                const tokenLabel=(items:string[],index:number)=>{
+                  const value=items[index];
+                  if(value===undefined)return 'end';
+                  if(value==='{')return 'node-open';
+                  if(value==='}')return 'node-close';
+                  if(value==='('||value===')'||value==='['||value===']')return 'group';
+                  if(items[index-1]==='{')return allowedTags.has(value)?value:'other-node';
+                  return value.startsWith(':')?'field':'atom';
+                };
+                const offset=first<0?Math.min(a.length,b.length):first;
+                if(first>=0||a.length!==b.length){
+                  console.log('BACKUP_RATE_STRUCTURE source='+tokenLabel(a,offset)+' restored='+tokenLabel(b,offset));
+                }else console.log('BACKUP_RATE_STRUCTURE source=same restored=same');
+
+                // Use the already-qualified synthetic pair so all account,
+                // tenant, permit, precision and time fields stay valid.
+                const cases=[
+                  ['minimum-text','1','-100','1000',false,'accept'],
+                  ['minimum-positive','0.000000000001','-100000000000000','1000',false,'accept'],
+                  ['maximum-length','999999999.999999999999','-100','1000000000000',true,'accept'],
+                  ['integer-overflow','1000000000','-100','1000000000000',false,'reject'],
+                  ['fraction-overflow','1.0000000000000','-100','1000',false,'reject'],
+                  ['leading-zero','01','-100','1000',false,'reject'],
+                  ['exponent','1e0','-100','1000',false,'reject'],
+                  ['trailing-newline','1\n','-100','1000',false,'reject'],
+                  // Zero cannot satisfy positive credit and rounding together.
+                  // Only a violation attributed to the rate CHECK counts.
+                  ['zero','0','-100','1',true,'reject'],
+                ] as const;
+                const accepted=Symbol('rollback accepted probe');
+                async function probe(db:typeof pool,rate:string,debit:string,credit:string,rounded:boolean){
+                  try{
+                    await inTransaction(db,async client=>{
+                      const result=await client.query(`INSERT INTO public.foreign_currency_transfer_records
+                        (workspace_id,owner_user_id,id,source_id,target_id,source_currency,target_currency,source_digits,
+                         target_digits,debit_minor,credit_minor,rate_target_per_source,rounded,occurred_at,recorded_at,export_contract)
+                        SELECT workspace_id,owner_user_id,$3,source_id,target_id,source_currency,target_currency,source_digits,
+                         target_digits,$4,$5,$6,$7,occurred_at,recorded_at,export_contract
+                        FROM public.foreign_currency_transfer_records WHERE workspace_id=$1 AND id=$2`,[firstActor.workspaceId,rateFixtureId,randomUUID(),debit,credit,rate,rounded]);
+                      if(result.rowCount!==1)throw new Error('Synthetic rate fixture unavailable');
+                      throw accepted;
+                    });
+                    return 'inconclusive';
+                  }catch(error){
+                    if(error===accepted)return 'accept';
+                    if(error&&typeof error==='object'&&'code' in error&&error.code==='23514'
+                        &&'schema' in error&&error.schema==='public'
+                        &&'table' in error&&error.table==='foreign_currency_transfer_records'
+                        &&'constraint' in error&&error.constraint==='foreign_currency_transfer_records_rate_target_per_source_check'){
+                      return 'reject';
+                    }
+                    return 'inconclusive';
+                  }
+                }
+                for(const [label,rate,debit,credit,rounded,expected] of cases){
+                  const [sourceOutcome,restoredOutcome]=await Promise.all([
+                    probe(pool,rate,debit,credit,rounded),probe(restored,rate,debit,credit,rounded),
+                  ]);
+                  console.log('BACKUP_RATE_CASE case='+label+' expected='+expected+
+                    ' source='+sourceOutcome+' restored='+restoredOutcome);
+                }
+              }
+
             }
           }catch{console.log('BACKUP_CHECK alias=unknown category=unknown operatorsEqual=false functionsEqual=false typesEqual=false');}
         }

@@ -26,7 +26,7 @@ jobs:
           test "$(id -u)" -ne 0
           test ! -e .env && test ! -L .env
           printf '%s  %s\n' 'b8181f4220ce9b06ac4f1dee5f0fc4ed9e84df6d807db163b7f2a8edfbb2c3d6' docs/M4_FOREIGN_CURRENCY_RELEASE.md | sha256sum --check --status
-          printf '%s  %s\n' '47b73d8a1119841853f6c07bb59e620ea099c5a87a941302428f26fdd8ba3019' tests/m4-currency-backup-restore-postgres.test.ts | sha256sum --check --status
+          printf '%s  %s\n' '70db5ce9fecd779e2014b6b3b040c4bb293e39eecfae91587dd6c27a9e822cf1' tests/m4-currency-backup-restore-postgres.test.ts | sha256sum --check --status
           test "$(git hash-object server/app.ts)" = 20c96da32e99d4853be0fcc6824b3ce26c59e0bb
           test "$(git hash-object server/auth.ts)" = c6c030990a1c68bf38dbf32ef15de707d4902821
           test "$(git hash-object server/config.ts)" = 687f24c4558545e649bc28fea1ff4818ce1e352d
@@ -148,6 +148,7 @@ jobs:
             grep -E '^# (tests|pass|fail|cancelled|skipped) [0-9]+$|^not ok [0-9]+ - isolated PostgreSQL backup and restore preserves complete currency v3 records and guards' "$work/m4.log" || true
             grep -E '^[[:space:]]*(#[[:space:]]*)?BACKUP_METADATA group=(constraints|triggers|acl|functions|migration|permits|transferPermits|keys|legs) expected=[0-9]+ actual=[0-9]+ unorderedEqual=(true|false)$|^[[:space:]]*(#[[:space:]]*)?BACKUP_FIELD group=(constraints|triggers|acl|functions|migration|permits|transferPermits|keys|legs) index=[0-9]+ field=(relname|conname|definition|convalidated|tgname|tgenabled|owner|grantee|grantor|privilege_type|is_grantable|proname|name|checksum|workspace_id|owner_user_id|export_contract|account_export_contract|user_id|operation|key|request_hash|response|transfer_id|account_id|currency_code|minor_digits|signed_minor) whitespaceEqual=(true|false)$' "$work/m4.log" || true
             grep -E '^[[:space:]]*(#[[:space:]]*)?(BACKUP_PAIRS (unavailable=true|count=[0-9]+ unpaired=[0-9]+)|BACKUP_CHECK alias=(unknown|account-name|account-kind|account-opening|account-version|account-permit-version|unit-precision|transfer-account-permit|transfer-permit-version|transfer-contract|transfer-source-digits|transfer-target-digits|transfer-debit|transfer-credit|transfer-rate|transfer-distinct|transfer-finite-dates|transfer-rounding-range|transfer-rounded-flag) category=(unknown|structure|identity|constant|location|coercion-or-boolean|other) operatorsEqual=(true|false) functionsEqual=(true|false) typesEqual=(true|false))$' "$work/m4.log" || true
+            grep -E '^[[:space:]]*(#[[:space:]]*)?(BACKUP_RATE_STRUCTURE source=(end|node-open|node-close|group|BOOLEXPR|OPEXPR|FUNCEXPR|RELABELTYPE|COERCEVIAIO|CONST|VAR|other-node|field|atom|same) restored=(end|node-open|node-close|group|BOOLEXPR|OPEXPR|FUNCEXPR|RELABELTYPE|COERCEVIAIO|CONST|VAR|other-node|field|atom|same)|BACKUP_RATE_CASE case=(minimum-text|minimum-positive|maximum-length|integer-overflow|fraction-overflow|leading-zero|exponent|trailing-newline|zero) expected=(accept|reject) source=(accept|reject|inconclusive) restored=(accept|reject|inconclusive))$' "$work/m4.log" || true
             grep -oE 'tests/m4-currency-backup-restore-postgres\.test\.ts:[0-9]+:[0-9]+' "$work/m4.log" | head -n 5 || true
             exit 1
           fi
