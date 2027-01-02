@@ -6,6 +6,7 @@ import { join, isAbsolute } from 'node:path';
 import { promisify, isDeepStrictEqual } from 'node:util';
 import type { Server } from 'node:http';
 import test from 'node:test';
+import type { PoolClient } from 'pg';
 import { createApp } from '../server/app.ts';
 import { consumeToken, register } from '../server/auth.ts';
 import { localDatabaseUrl } from '../server/config.ts';
@@ -62,9 +63,48 @@ test('isolated PostgreSQL backup and restore preserves complete currency v3 reco
     }
     await identity(pool,sourceDb);await identity(restored,restoreDb);
     const names=await migrationNames();assert.equal(names.length,12);assert.deepEqual(await migrate(pool),names);
-    const apply=async(filename:string)=>inTransaction(pool,async client=>{
-      await client.query(await readFile(new URL('../server/m4/release/'+filename,import.meta.url),'utf8'));
+    const accountReleaseSql=await readFile(new URL('../server/m4/release/013_foreign_currency_accounts.up.sql',import.meta.url),'utf8');
+    const transferReleaseSql=await readFile(new URL('../server/m4/release/014_foreign_currency_transfers.up.sql',import.meta.url),'utf8');
+    const rateForwardSql=await readFile(new URL('../server/m4/release/014_rate_check_flatten.forward.sql',import.meta.url),'utf8');
+    const releaseSql={
+      '013_foreign_currency_accounts.up.sql':accountReleaseSql,
+      '014_foreign_currency_transfers.up.sql':transferReleaseSql,
+      '014_rate_check_flatten.forward.sql':rateForwardSql,
+    };
+    const apply=async(filename:keyof typeof releaseSql)=>inTransaction(pool,async client=>{
+      await client.query(releaseSql[filename]);
     });
+    const readRateCheck=async(db:typeof pool|PoolClient)=>{
+      const {rows}=await db.query<{oid:string;definition:string;valid:boolean}>(`SELECT oid::text,
+        pg_get_constraintdef(oid) AS definition,convalidated AS valid FROM pg_constraint
+        WHERE conrelid='public.foreign_currency_transfer_records'::regclass AND contype='c'
+          AND conname='foreign_currency_transfer_records_rate_target_per_source_check'`);
+      assert.equal(rows.length,1);
+      assert.equal(rows[0].valid,true);
+      return rows[0];
+    };
+    // Rehearse fresh FX installation on the proved 001–012 source before seeding.
+    // Both paths below must roll back and leave the subsequent upgrade independent.
+    const releaseRollback=new Error('Intentional disposable release rollback');
+    const baseline=await pool.query('SELECT name,checksum FROM public.expenseer_migrations ORDER BY name');
+    await assert.rejects(inTransaction(pool,async client=>{
+      await client.query(accountReleaseSql);
+      await client.query(rateForwardSql);
+    }),{code:'42P01'});
+    let freshRateDefinition:string|undefined;
+    await assert.rejects(inTransaction(pool,async client=>{
+      await client.query(accountReleaseSql);
+      await client.query(transferReleaseSql);
+      await client.query(rateForwardSql);
+      freshRateDefinition=(await readRateCheck(client)).definition;
+      throw releaseRollback;
+    }),error=>error===releaseRollback);
+    assert.ok(freshRateDefinition);
+    const {rows:[absentFx]}=await pool.query(`SELECT
+      to_regclass('public.foreign_currency_accounts') IS NULL AS accounts,
+      to_regclass('public.foreign_currency_transfer_records') IS NULL AS transfers`);
+    assert.deepEqual(absentFx,{accounts:true,transfers:true});
+    assert.deepEqual((await pool.query('SELECT name,checksum FROM public.expenseer_migrations ORDER BY name')).rows,baseline.rows);
     type Actor={scope:Scope;email:string;password:string};
     async function owner(n:number):Promise<Actor>{
       const email='m4-backup-restore-'+randomUUID()+'@example.test',password=randomUUID();
@@ -142,7 +182,31 @@ test('isolated PostgreSQL backup and restore preserves complete currency v3 reco
       return {constraints:constraints.rows,triggers:triggers.rows,acl:acl.rows,functions:functions.rows,migration:migration.rows,
         permits:permits.rows,transferPermits:transferPermits.rows,keys:keys.rows,legs:legs.rows};
     };
+    const legacyRateCheck=await readRateCheck(pool);
+    assert.notEqual(legacyRateCheck.definition,freshRateDefinition);
+    // A failed forward transaction restores the populated 014 constraint and its identity.
+    await assert.rejects(inTransaction(pool,async client=>{
+      await client.query(rateForwardSql);
+      assert.equal((await readRateCheck(client)).definition,freshRateDefinition);
+      throw releaseRollback;
+    }),error=>error===releaseRollback);
+    assert.deepEqual(await readRateCheck(pool),legacyRateCheck);
+    assert.equal(await pairs.exportJson(first.scope),before);
+    assert.equal(await pairs.exportJson(second.scope),otherBefore);
     await apply('014_rate_check_flatten.forward.sql');
+    const appliedRateCheck=await readRateCheck(pool);
+    assert.equal(appliedRateCheck.definition,freshRateDefinition);
+    // Applying the raw follow-up again rebuilds the constraint. A future
+    // release runner needs a receipt instead of treating this file as a no-op.
+    await assert.rejects(inTransaction(pool,async client=>{
+      await client.query(rateForwardSql);
+      const repeated=await readRateCheck(client);
+      assert.equal(repeated.definition,appliedRateCheck.definition);
+      assert.notEqual(repeated.oid,appliedRateCheck.oid);
+      throw releaseRollback;
+    }),error=>error===releaseRollback);
+    assert.deepEqual(await readRateCheck(pool),appliedRateCheck);
+    assert.deepEqual((await pool.query('SELECT name,checksum FROM public.expenseer_migrations ORDER BY name')).rows,baseline.rows);
     const sourceMetadata=await metadata(pool);
     assert.equal(sourceMetadata.triggers.length,2);
     assert.equal(sourceMetadata.functions.length,1);
