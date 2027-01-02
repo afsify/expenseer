@@ -1,0 +1,190 @@
+# Disposable sealed legacy category metadata prototype only; no actual financial writer or production migration.
+name: Expenseer M4 synthetic sealed legacy category
+on:
+  push:
+    branches:
+      - m4-sealed-legacy-category-qualification
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    if: github.ref_type == 'branch' && github.ref_name == 'm4-sealed-legacy-category-qualification'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.23.5'
+      - name: Verify exact legacy category fixture and untouched export/runtime/prospective schema
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(node --version)" = v22.23.5
+          test "$(id -u)" -ne 0
+          test ! -e .env && test ! -L .env
+          printf '%s  %s\n' '5e5dbe1931871ad4c2aeb563cfc25bd4ad3a50600fc17a94371b22acf877fc9f' docs/M4_FOREIGN_CURRENCY_RELEASE.md | sha256sum --check --status
+          printf '%s  %s\n' '7a3b3f8ecd479a5cf2b0f453897d279db72191ef9bea26919770e6afa3db8749' tests/m4-currency-runtime-privileges-postgres.test.ts | sha256sum --check --status
+          test "$(git hash-object server/app.ts)" = 13f41966d4aebf0ba6ecc435c79ebe2f47306f83
+          test "$(git hash-object server/auth.ts)" = c6c030990a1c68bf38dbf32ef15de707d4902821
+          test "$(git hash-object server/config.ts)" = 687f24c4558545e649bc28fea1ff4818ce1e352d
+          test "$(git hash-object server/db.ts)" = 17a8c649d48d4a8de3f0de0e02e8e6e305618e3d
+          test "$(git hash-object server/m2/personal-export.ts)" = af288a38180d9febc8de86ca105370c4259649bd
+          test "$(git hash-object server/m3/personal-xlsx.ts)" = b01b7fda74e501607423669eb00efaddc9497cb4
+          test "$(git hash-object server/m4/currency-export-guard.ts)" = a42908e607e9c19fa0b33a2be04de13bcf4a21b7
+          test "$(git hash-object server/m4/foreign-currency-accounts.ts)" = b39bb1dfbca70c8badee6001e98832ccc5a9f2aa
+          test "$(git hash-object server/m4/foreign-currency-transfers.ts)" = 410d51883611854590318bff743efdb13789f80b
+          test "$(git hash-object server/m4/legacy-mutation-admission.ts)" = c9d242086c32d1fde74ed9868410d867274aea20
+          test "$(git hash-object server/m4/personal-currency-export.ts)" = 53cb0228440d99483f4eed1e5a391d4b1fd1bc72
+          test "$(git hash-object server/m4/release/013_foreign_currency_accounts.down.sql)" = 0dc1183deb350e2d8a12b8c50827365acc4dab8d
+          test "$(git hash-object server/m4/release/013_foreign_currency_accounts.up.sql)" = 66d4fcb23b817b8b0514c5e14842e7810f1ac837
+          test "$(git hash-object server/m4/release/014_foreign_currency_transfers.down.sql)" = 5247b77c7d7f9351e52060de12f65b956e8e48b4
+          test "$(git hash-object server/m4/release/014_foreign_currency_transfers.up.sql)" = 0372e4d7b925017e982d9fadd179140c21a5b2f7
+          test "$(git hash-object server/migrate.ts)" = e21ac4e8641a7c94fad48df3d758a357d1f10095
+          test "$(git hash-object server/model.ts)" = 21e84e1dace44baac722489c08a0eb6dd3c7ce0b
+          test "$(git hash-object server/provision-managed-preview.ts)" = dbdfa3ba1b147a1ea781560d74ee91382bdf5b09
+          test "$(git hash-object server/start.ts)" = ea90a00ec6a1d7e5fb8712e247e1a5aebcee1ab8
+          printf '%s  %s\n' '14ab547a374af2933ab94fdd58ff39800d584a77ce5cfa97c9cf31890cf89e80' server/m4/sealed-authority-fixture.sql | sha256sum --check --status
+          printf '%s  %s\n' '67d7a2fcdeb2f70bb5add0baa172e049ccba6ffe4cd3b4853bfd07345246f8d9' tests/m4-sealed-authority-postgres.test.ts | sha256sum --check --status
+          printf '%s  %s\n' 'c68d8d9d222e1ecd2cbc5c4ae33feb6bd9faef20918a447109b85c1a598481bd' docs/M4_SEALED_AUTHORITY_FIXTURE.md | sha256sum --check --status
+          test "$(git hash-object migrations/001_foundation.sql)" = a031bcf26afcce053439c823481ffd81078dfe3b
+          printf '%s  %s\n' 'd340f44ffa76b1ad1254b25bc588829ac40fa0832432e088953df541b65df507' tests/fixtures/sealed-authority-handoff-start.ts | sha256sum --check --status
+          printf '%s  %s\n' '0579d607251f1e862a319c766850b999071c3479e8453d3de7ff427d940d4385' tests/m4-sealed-authority-handoff-postgres.test.ts | sha256sum --check --status
+          printf '%s  %s\n' 'f7e08b856c75df2d367d1c5e20ade44cd0962093f64c0b0943e0f49b6f631ef5' docs/M4_SEALED_AUTHORITY_HANDOFF_FIXTURE.md | sha256sum --check --status
+          printf '%s  %s\n' '4d5d440a6b9742916d587317b771002b9dc75f7d6f77253f2e098eef4268a588' server/m4/actual-fx-policy-probe-fixture.sql | sha256sum --check --status
+          printf '%s  %s\n' 'f3631ddf6609990f7e65714f9908c142b62f1b3988ca4ea7fa7fb132104d52bc' tests/m4-actual-fx-policy-probe-postgres.test.ts | sha256sum --check --status
+          printf '%s  %s\n' '9c302d9d6dcfc5dda2136297550986a045494f5392f6678e4e4dfa6cbba3b928' docs/M4_ACTUAL_SCHEMA_POLICY_PROBE.md | sha256sum --check --status
+          printf '%s  %s\n' 'cf2fb8186582d4cdd0d7b797304565a2b52025fd50cd488cfd406c2e3cb6a108' server/m4/sealed-zero-account-fixture.sql | sha256sum --check --status
+          printf '%s  %s\n' 'c965e68c5ec4c486b22232c57cbc779333769d31a7cdbdbbc9258348e3c013d9' tests/fixtures/sealed-zero-account-writer.ts | sha256sum --check --status
+          printf '%s  %s\n' '205636f25ea13001373c662e2d9267d8ee8f03a8535c44ec1960bf2bf02b4de0' tests/m4-sealed-zero-account-postgres.test.ts | sha256sum --check --status
+          printf '%s  %s\n' '1dd0381b6681348855a78fc34fa516f71036a442b7b859949a0c881e0c46586f' docs/M4_SEALED_ZERO_ACCOUNT_FIXTURE.md | sha256sum --check --status
+          test "$(git hash-object server/m2/csv-snapshot.ts)" = 6ae5929dd2bac6fa34d5aecbd0f5c48de3124ee9
+          test "$(git hash-object migrations/002_ledger.sql)" = f61ae661c067d86e1ef4b0987535ab77f84d871f
+          printf '%s  %s\n' '9442509e6b8ed5d5bdf1c795ca8c8910f85d10ed02ab3909b655e56c815e2f2f' server/m4/sealed-pair-fixture.sql | sha256sum --check --status
+          printf '%s  %s\n' 'cbe5143728dde2b500d58210cc529b6a3459794958171f641f30981781db42ad' tests/fixtures/sealed-pair-writer.ts | sha256sum --check --status
+          printf '%s  %s\n' '87b1cc608b47ae4ef9c47bee5b60fd01aa420d09b4007e96a25c501e54519d2f' tests/m4-sealed-pair-postgres.test.ts | sha256sum --check --status
+          printf '%s  %s\n' '87e13b11de94bb26fd8ae91089725a329e5166c65aa4ccdf8724ef0feaa2f9d3' docs/M4_SEALED_PAIR_FIXTURE.md | sha256sum --check --status
+          printf '%s  %s\n' '8f73c469587496d733bb707673e129d1cdbdcf5dc209917248a4e07022eac442' server/m4/sealed-legacy-category-fixture.sql | sha256sum --check --status
+          printf '%s  %s\n' 'afb7f31985ac7a487933c8a9dbe9b953d0adfd4daffbf8c4077e5bd2bf936cda' tests/fixtures/sealed-legacy-category-writer.ts | sha256sum --check --status
+          printf '%s  %s\n' '9d1d685bffd0483b7f5933fd2c4b7d688727e96b507b2b74c84a8a0b95d8a4ae' tests/m4-sealed-legacy-category-postgres.test.ts | sha256sum --check --status
+          printf '%s  %s\n' 'fcd951d7a2843a073283ed78c451c124bd1856b4aa7f75f4d4ad0ba044aaf32d' docs/M4_SEALED_LEGACY_CATEGORY_FIXTURE.md | sha256sum --check --status
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run typecheck
+          npm run lint
+          npm test
+          node --experimental-test-isolation=none --test tests/m4-manual-fx.test.ts tests/money.test.ts tests/m2-personal-export.test.ts tests/m3-personal-xlsx.test.ts tests/m2-integration.test.ts tests/m5-household-access.test.ts
+      - name: Build verified PostgreSQL 17.12 in runner scratch space
+        id: pg_build
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential bison flex libreadline-dev zlib1g-dev libicu-dev libssl-dev pkg-config
+          pgroot=$(mktemp -d "$RUNNER_TEMP/expenseer-pg17.XXXXXXXX")
+          keep=0
+          cleanup_build() {
+            rc=$?
+            trap - EXIT
+            [[ "$pgroot" == "$RUNNER_TEMP"/expenseer-pg17.* && -d "$pgroot" && ! -L "$pgroot" ]] || exit 1
+            if (( keep )); then
+              rm -rf -- "$pgroot/postgresql-17.12" "$pgroot/postgresql-17.12.tar.bz2"
+            else
+              rm -rf -- "$pgroot"
+            fi
+            exit "$rc"
+          }
+          trap cleanup_build EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          archive="$pgroot/postgresql-17.12.tar.bz2"
+          curl --fail --silent --show-error --proto '=https' --output "$archive" https://ftp.postgresql.org/pub/source/v17.12/postgresql-17.12.tar.bz2
+          test "$(stat -c %s "$archive")" = 22292547
+          printf '%s  %s\n' '9cf136a703d8ee2f83465c43be4e9e8e7930c82b0bfba13be7e2537be769ac55' "$archive" | sha256sum --check --strict
+          tar -xjf "$archive" -C "$pgroot"
+          (
+            cd "$pgroot/postgresql-17.12"
+            ./configure --prefix="$pgroot/install" --with-ssl=openssl
+            make -j2
+            make -j2 install
+          )
+          bin="$pgroot/install/bin"
+          for tool in initdb pg_ctl pg_controldata postgres psql; do test -x "$bin/$tool"; done
+          test "$("$bin/postgres" --version)" = 'postgres (PostgreSQL) 17.12'
+          printf 'EXPENSEER_PG_BUILD_ROOT=%s\nEXPENSEER_PG_BIN=%s\n' "$pgroot" "$bin" >> "$GITHUB_ENV"
+          keep=1
+      - name: Qualify sealed legacy category plus exact existing admission on disposable PostgreSQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          bin="$EXPENSEER_PG_BIN"
+          test "$bin" = "$EXPENSEER_PG_BUILD_ROOT/install/bin"
+          test "$("$bin/postgres" --version)" = 'postgres (PostgreSQL) 17.12'
+          work=$(mktemp -d "$RUNNER_TEMP/expenseer-m4.XXXXXXXX")
+          db_started=0
+          cleanup() {
+            rc=$?
+            trap - EXIT
+            if (( db_started )) || [[ -f "$work/pg-data/postmaster.pid" ]]; then
+              if ! "$bin/pg_ctl" -D "$work/pg-data" -w -t 15 -m fast stop >/dev/null 2>&1; then
+                echo 'Owned PostgreSQL did not confirm shutdown'; exit 1
+              fi
+            fi
+            [[ "$work" == "$RUNNER_TEMP"/expenseer-m4.* && -d "$work" && ! -L "$work" ]] || exit 1
+            rm -rf -- "$work"
+            exit "$rc"
+          }
+          trap cleanup EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          test -z "$(ss -H -ltn "sport = :55432")"
+          test -z "$(ss -H -ltn "sport = :4173")"
+          secret() { node -e "process.stdout.write(require('node:crypto').randomBytes(24).toString('hex').toUpperCase())"; }
+          bootstrap=$(secret); dev=$(secret); test_db=$(secret); runtime_db=$(secret); broker_db=$(secret); writer_db=$(secret)
+          printf '%s\n' "$bootstrap" > "$work/bootstrap"
+          "$bin/initdb" -D "$work/pg-data" --username=expenseer_ci_bootstrap --pwfile="$work/bootstrap" --auth=scram-sha-256 --encoding=UTF8 --locale=C >/dev/null
+          rm -- "$work/bootstrap"
+          identity=$(LC_ALL=C "$bin/pg_controldata" "$work/pg-data" | awk -F ': *' '/^Database system identifier:/ {print $2}')
+          [[ "$identity" =~ ^[1-9][0-9]+$ ]]
+          "$bin/pg_ctl" -D "$work/pg-data" -l "$work/postgres.log" -w -t 15 -o "-h 127.0.0.1 -p 55432 -c unix_socket_directories=''" start >/dev/null
+          db_started=1
+          observed=$(PGPASSWORD="$bootstrap" "$bin/psql" -XqAt -h 127.0.0.1 -p 55432 -U expenseer_ci_bootstrap -d postgres -c "SELECT system_identifier || '|' || current_setting('data_directory') || '|' || host(inet_server_addr()) FROM pg_control_system()")
+          test "$observed" = "$identity|$work/pg-data|127.0.0.1"
+          PGPASSWORD="$bootstrap" "$bin/psql" -Xq -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 55432 -U expenseer_ci_bootstrap -d postgres >"$work/provision.log" 2>&1 <<SQL
+          CREATE ROLE expenseer_dev LOGIN PASSWORD '$dev';
+          CREATE ROLE expenseer_test LOGIN PASSWORD '$test_db';
+          CREATE ROLE expenseer_fx_runtime_test LOGIN NOINHERIT PASSWORD '$runtime_db';
+          CREATE ROLE expenseer_fx_broker_test LOGIN NOINHERIT PASSWORD '$broker_db';
+          CREATE ROLE expenseer_fx_writer_test LOGIN NOINHERIT PASSWORD '$writer_db';
+          REVOKE CONNECT ON DATABASE postgres, template0, template1 FROM PUBLIC;
+          CREATE DATABASE expenseer_dev OWNER expenseer_dev ALLOW_CONNECTIONS false;
+          CREATE DATABASE expenseer_test OWNER expenseer_test ALLOW_CONNECTIONS false;
+          REVOKE CONNECT, TEMPORARY ON DATABASE expenseer_dev, expenseer_test FROM PUBLIC;
+          ALTER DATABASE expenseer_dev ALLOW_CONNECTIONS true;
+          GRANT CONNECT ON DATABASE expenseer_test TO expenseer_fx_runtime_test, expenseer_fx_broker_test, expenseer_fx_writer_test;
+          ALTER DATABASE expenseer_test ALLOW_CONNECTIONS true;
+          SQL
+          unset bootstrap
+          state=$(PGPASSWORD="$test_db" "$bin/psql" -XqAt -h 127.0.0.1 -p 55432 -U expenseer_test -d expenseer_test -c "SELECT current_database() || '|' || current_user || '|' || has_database_privilege(current_user, 'expenseer_dev', 'CONNECT')")
+          test "$state" = 'expenseer_test|expenseer_test|false'
+          unset DATABASE_URL TEST_DATABASE_URL
+          if ! TEST_DATABASE_URL="postgres://expenseer_test:$test_db@127.0.0.1:55432/expenseer_test" EXPENSEER_CI_LEGACY_CATEGORY=1 EXPENSEER_CI_RUNTIME_PASSWORD="$runtime_db" EXPENSEER_CI_BROKER_PASSWORD="$broker_db" EXPENSEER_CI_WRITER_PASSWORD="$writer_db" node --experimental-test-isolation=none --test tests/m4-sealed-legacy-category-postgres.test.ts >"$work/m4.log" 2>&1; then
+            grep -E '^# (tests|pass|fail|cancelled|skipped) [0-9]+$|^not ok [0-9]+ - disposable sealed legacy category' "$work/m4.log" || true
+            grep -oE 'tests/m4-sealed-legacy-category-postgres\.test\.ts:[0-9]+:[0-9]+' "$work/m4.log" | head -n 5 || true
+            exit 1
+          fi
+          for count in 'tests 1' 'pass 1' 'fail 0' 'cancelled 0' 'skipped 0'; do grep -Fxq "# $count" "$work/m4.log"; done
+          printf '%s\n' 'PASS disposable legacy category: actual receipt and exact legacy admission rollback, current proof and direct DML denial, unchanged foreign records and projections'
+      - name: Remove runner PostgreSQL build and installation
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          root=${EXPENSEER_PG_BUILD_ROOT:-}
+          if [[ -n "$root" ]]; then
+            [[ "$root" == "$RUNNER_TEMP"/expenseer-pg17.* && -d "$root" && ! -L "$root" ]]
+            rm -rf -- "$root"
+          fi
