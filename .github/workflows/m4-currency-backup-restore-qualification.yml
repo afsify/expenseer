@@ -26,7 +26,7 @@ jobs:
           test "$(id -u)" -ne 0
           test ! -e .env && test ! -L .env
           printf '%s  %s\n' 'b8181f4220ce9b06ac4f1dee5f0fc4ed9e84df6d807db163b7f2a8edfbb2c3d6' docs/M4_FOREIGN_CURRENCY_RELEASE.md | sha256sum --check --status
-          printf '%s  %s\n' '70db5ce9fecd779e2014b6b3b040c4bb293e39eecfae91587dd6c27a9e822cf1' tests/m4-currency-backup-restore-postgres.test.ts | sha256sum --check --status
+          printf '%s  %s\n' 'fe63fff960b5d5334861a19b9e5c5e1370e7946a962d3a634ec5234470c12eab' tests/m4-currency-backup-restore-postgres.test.ts | sha256sum --check --status
           test "$(git hash-object server/app.ts)" = 20c96da32e99d4853be0fcc6824b3ce26c59e0bb
           test "$(git hash-object server/auth.ts)" = c6c030990a1c68bf38dbf32ef15de707d4902821
           test "$(git hash-object server/config.ts)" = 687f24c4558545e649bc28fea1ff4818ce1e352d
@@ -42,6 +42,7 @@ jobs:
           test "$(git hash-object server/m4/release/013_foreign_currency_accounts.up.sql)" = 66d4fcb23b817b8b0514c5e14842e7810f1ac837
           test "$(git hash-object server/m4/release/014_foreign_currency_transfers.down.sql)" = 5247b77c7d7f9351e52060de12f65b956e8e48b4
           test "$(git hash-object server/m4/release/014_foreign_currency_transfers.up.sql)" = 0372e4d7b925017e982d9fadd179140c21a5b2f7
+          printf '%s  %s\n' 'd9c3648a3129e7217f4398a8234a6efe091ceeeeacfb53c31d2349e94830e7f6' server/m4/release/014_rate_check_flatten.forward.sql | sha256sum --check --status
           test "$(git hash-object server/migrate.ts)" = e21ac4e8641a7c94fad48df3d758a357d1f10095
           test "$(git hash-object server/model.ts)" = 21e84e1dace44baac722489c08a0eb6dd3c7ce0b
           test "$(git hash-object server/start.ts)" = ea90a00ec6a1d7e5fb8712e247e1a5aebcee1ab8

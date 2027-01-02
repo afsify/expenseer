@@ -142,6 +142,7 @@ test('isolated PostgreSQL backup and restore preserves complete currency v3 reco
       return {constraints:constraints.rows,triggers:triggers.rows,acl:acl.rows,functions:functions.rows,migration:migration.rows,
         permits:permits.rows,transferPermits:transferPermits.rows,keys:keys.rows,legs:legs.rows};
     };
+    await apply('014_rate_check_flatten.forward.sql');
     const sourceMetadata=await metadata(pool);
     assert.equal(sourceMetadata.triggers.length,2);
     assert.equal(sourceMetadata.functions.length,1);
