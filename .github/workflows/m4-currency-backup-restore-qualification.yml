@@ -26,7 +26,8 @@ jobs:
           test "$(id -u)" -ne 0
           test ! -e .env && test ! -L .env
           printf '%s  %s\n' 'b8181f4220ce9b06ac4f1dee5f0fc4ed9e84df6d807db163b7f2a8edfbb2c3d6' docs/M4_FOREIGN_CURRENCY_RELEASE.md | sha256sum --check --status
-          printf '%s  %s\n' '0cab321a476b699c332c503b6df423e1ba31c5a04ea6ccc28ae6711e6bba1bf4' tests/m4-currency-backup-restore-postgres.test.ts | sha256sum --check --status
+          printf '%s  %s\n' '18624bc615ed8de397d5862cb22b2e53f12acabae27499177f7d9e94e38d3ccc' tests/m4-currency-backup-restore-postgres.test.ts | sha256sum --check --status
+          printf '%s  %s\n' 'd7235df9d73943161ba81f62c3b85e38e5e144e063f1a4b7f32f3c74a3a112b4' tests/fixtures/m4-rate-forward-receipt.ts | sha256sum --check --status
           test "$(git hash-object server/app.ts)" = 20c96da32e99d4853be0fcc6824b3ce26c59e0bb
           test "$(git hash-object server/auth.ts)" = c6c030990a1c68bf38dbf32ef15de707d4902821
           test "$(git hash-object server/config.ts)" = 687f24c4558545e649bc28fea1ff4818ce1e352d

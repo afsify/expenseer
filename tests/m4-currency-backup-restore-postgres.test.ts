@@ -22,6 +22,8 @@ import { readPersonalCurrencyJson } from '../server/m4/personal-currency-export.
 import { readPersonalCsv } from '../server/m2/personal-export.ts';
 import { readPersonalXlsx } from '../server/m3/personal-xlsx.ts';
 
+import { applyRateForwardWithReceipt } from './fixtures/m4-rate-forward-receipt.ts';
+
 const run=promisify(execFile);
 const sourceDb='expenseer_test',restoreDb='expenseer_restore_test';
 const release2={enabled:true,exportContract:'personal-currency-v2'},release3={enabled:true,exportContract:'personal-currency-v3'};
@@ -193,8 +195,42 @@ test('isolated PostgreSQL backup and restore preserves complete currency v3 reco
     assert.deepEqual(await readRateCheck(pool),legacyRateCheck);
     assert.equal(await pairs.exportJson(first.scope),before);
     assert.equal(await pairs.exportJson(second.scope),otherBefore);
-    await apply('014_rate_check_flatten.forward.sql');
+    // The fixture owns a private receipt namespace. No runtime gets a grant.
+    await pool.query(`CREATE SCHEMA fx_rate_rehearsal;
+      REVOKE ALL ON SCHEMA fx_rate_rehearsal FROM PUBLIC;
+      CREATE TABLE fx_rate_rehearsal.receipts (
+        release_id text PRIMARY KEY, script_hash text NOT NULL, predecessor_hash text NOT NULL,
+        preimage_hash text NOT NULL, postimage_hash text NOT NULL
+      );
+      REVOKE ALL ON fx_rate_rehearsal.receipts FROM PUBLIC;
+      CREATE FUNCTION fx_rate_rehearsal.fail_receipt() RETURNS trigger LANGUAGE plpgsql AS $body$
+        BEGIN RAISE EXCEPTION 'Synthetic receipt write fault' USING ERRCODE='P0001'; END; $body$;
+      REVOKE ALL ON FUNCTION fx_rate_rehearsal.fail_receipt() FROM PUBLIC;
+      CREATE TRIGGER fail_receipt BEFORE INSERT ON fx_rate_rehearsal.receipts
+        FOR EACH ROW EXECUTE FUNCTION fx_rate_rehearsal.fail_receipt()`);
+    const release=()=>applyRateForwardWithReceipt(pool,'disposable-rate-forward');
+    await assert.rejects(release(),{code:'P0001',message:'Synthetic receipt write fault'});
+    assert.deepEqual(await readRateCheck(pool),legacyRateCheck);
+    assert.equal((await pool.query('SELECT 1 FROM fx_rate_rehearsal.receipts')).rowCount,0);
+    await pool.query('DROP TRIGGER fail_receipt ON fx_rate_rehearsal.receipts; DROP FUNCTION fx_rate_rehearsal.fail_receipt()');
+    assert.equal(await release(),'applied');
     const appliedRateCheck=await readRateCheck(pool);
+    assert.equal(await release(),'already-applied');
+    assert.deepEqual(await readRateCheck(pool),appliedRateCheck);
+    const {rows:receiptRows}=await pool.query('SELECT * FROM fx_rate_rehearsal.receipts ORDER BY release_id');
+    assert.equal(receiptRows.length,1);
+    const receiptHash=receiptRows[0].script_hash;
+    await pool.query("UPDATE fx_rate_rehearsal.receipts SET script_hash=repeat('0',64)");
+    await assert.rejects(release(),{message:'Rate receipt and catalog disagree.'});
+    assert.deepEqual(await readRateCheck(pool),appliedRateCheck);
+    await pool.query('UPDATE fx_rate_rehearsal.receipts SET script_hash=$1',[receiptHash]);
+    assert.equal(await release(),'already-applied');
+    await pool.query(`ALTER TABLE ONLY public.foreign_currency_transfer_records
+      RENAME CONSTRAINT foreign_currency_transfer_records_rate_target_per_source_check TO synthetic_rate_check_drift`);
+    await assert.rejects(release(),{message:'Expected exact rate CHECK catalog identity.'});
+    await pool.query(`ALTER TABLE ONLY public.foreign_currency_transfer_records
+      RENAME CONSTRAINT synthetic_rate_check_drift TO foreign_currency_transfer_records_rate_target_per_source_check`);
+    assert.deepEqual(await readRateCheck(pool),appliedRateCheck);
     assert.equal(appliedRateCheck.definition,freshRateDefinition);
     // Applying the raw follow-up again rebuilds the constraint. A future
     // release runner needs a receipt instead of treating this file as a no-op.
@@ -233,6 +269,7 @@ test('isolated PostgreSQL backup and restore preserves complete currency v3 reco
     assert.equal(createHash('sha256').update(await readFile(archive)).digest('hex'),checksum);
     const restoredPairs=foreignCurrencyTransferRecords(restored,release3),restoredAccounts=foreignCurrencyAccounts(restored,release3);
     const restoredMetadata=await metadata(restored);
+    assert.deepEqual((await restored.query('SELECT * FROM fx_rate_rehearsal.receipts ORDER BY release_id')).rows,receiptRows);
     const fields={
       constraints:['relname','conname','definition','convalidated'],
       triggers:['relname','tgname','tgenabled','definition'],
