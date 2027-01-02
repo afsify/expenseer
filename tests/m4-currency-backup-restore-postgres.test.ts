@@ -197,53 +197,97 @@ test('isolated PostgreSQL backup and restore preserves complete currency v3 reco
     }
 
     if(!isDeepStrictEqual(sourceMetadata.constraints,restoredMetadata.constraints)){
-      // Extra diagnostic snapshots only. Do not modify the original metadata
-      // capture or the complete assertion. No catalog values are logged.
-      const constraintIndex=sourceMetadata.constraints.findIndex((row,i)=>!isDeepStrictEqual(row,restoredMetadata.constraints[i]));
-      try{
-        const structural=async(db:typeof pool)=>inTransaction(db,async client=>{
-          await client.query('SET LOCAL search_path TO pg_catalog,public');
-          const result=await client.query(`SELECT c.relname,x.conname,x.contype,
-            r.relname AS referenced_table,
-            ARRAY(SELECT a.attname::text FROM unnest(x.conkey) WITH ORDINALITY AS k(attnum,ord)
-              JOIN pg_attribute a ON a.attrelid=x.conrelid AND a.attnum=k.attnum ORDER BY k.ord) AS columns,
-            ARRAY(SELECT a.attname::text FROM unnest(x.confkey) WITH ORDINALITY AS k(attnum,ord)
-              JOIN pg_attribute a ON a.attrelid=x.confrelid AND a.attnum=k.attnum ORDER BY k.ord) AS referenced_columns,
-            ARRAY[x.condeferrable,x.condeferred,x.convalidated,x.connoinherit,x.conislocal,x.conparentid=0] AS flags,
-            x.coninhcount, x.confupdtype, x.confdeltype, x.confmatchtype,
-            x.conpfeqop::text AS pk_ops,x.conppeqop::text AS pp_ops,x.conffeqop::text AS ff_ops,
-            x.conbin::text AS expression_tree,pg_get_expr(x.conbin,x.conrelid) AS expression,
-            pg_get_constraintdef(x.oid) AS stable_definition,
-            current_setting('search_path') AS diagnostic_path
-            FROM pg_constraint x JOIN pg_class c ON c.oid=x.conrelid
-              LEFT JOIN pg_class r ON r.oid=x.confrelid
-            WHERE c.relnamespace='public'::regnamespace AND c.relname LIKE 'foreign_currency_%'
-            ORDER BY c.relname,x.conname`);
-          return result.rows[constraintIndex];
-        },true);
-        const [expected,actual]=await Promise.all([structural(pool),structural(restored)]);
-        if(!expected||!actual)console.log('BACKUP_STRUCTURE unavailable=true');
-        else{
-          const knownTables=new Set(['foreign_currency_accounts','foreign_currency_release_permits','foreign_currency_transfer_records',
-            'foreign_currency_transfer_release_permits','foreign_currency_units','memberships']);
-          const knownColumns=new Set(['workspace_id','owner_user_id','user_id','id','code','name','kind','minor_digits','currency_code',
-            'export_contract','account_export_contract','opening_minor','archived_at','version','created_at','source_id','target_id',
-            'source_currency','target_currency','source_digits','target_digits','debit_minor','credit_minor','rate_target_per_source',
-            'rounded','occurred_at','recorded_at','source_factor','target_factor']);
-          const known=(row:Record<string,unknown>)=>typeof row.relname==='string'&&knownTables.has(row.relname)
-            && (row.referenced_table===null||typeof row.referenced_table==='string'&&knownTables.has(row.referenced_table))
-            &&[row.columns,row.referenced_columns].every(list=>Array.isArray(list)&&list.every(value=>typeof value==='string'&&knownColumns.has(value)));
-          const type=expected.contype==='f'?'foreign-key':expected.contype==='c'?'check':expected.contype==='p'?'primary-key':expected.contype==='u'?'unique':'other';
-          const equal=(...keys:string[])=>keys.every(key=>isDeepStrictEqual(expected[key],actual[key]));
-          console.log('BACKUP_STRUCTURE index='+constraintIndex+' type='+type+' knownIdentifiers='+(known(expected)&&known(actual))+
-            ' identityEqual='+equal('relname','conname','contype')+' columnsEqual='+equal('columns')+
-            ' referencedTableEqual='+equal('referenced_table')+' referencedColumnsEqual='+equal('referenced_columns')+
-            ' optionsEqual='+equal('flags','coninhcount','confupdtype','confdeltype','confmatchtype')+
-            ' operatorsEqual='+equal('pk_ops','pp_ops','ff_ops')+' treeEqual='+equal('expression_tree')+
-            ' expressionEqual='+equal('expression')+' stableDefinitionEqual='+equal('stable_definition')+
-            ' searchPathEqual='+equal('diagnostic_path'));
+      // public is fixed by the metadata query. Pair independently of ordering.
+      const key=(row:{relname:string;conname:string})=>JSON.stringify([row.relname,row.conname]);
+      const before=new Map(sourceMetadata.constraints.map(row=>[key(row),row]));
+      const after=new Map(restoredMetadata.constraints.map(row=>[key(row),row]));
+      const keys=[...new Set([...before.keys(),...after.keys()])].sort();
+      const duplicate=before.size!==sourceMetadata.constraints.length||after.size!==restoredMetadata.constraints.length;
+      if(duplicate) console.log('BACKUP_PAIRS unavailable=true');
+      else{
+        const mismatches=keys.filter(id=>!isDeepStrictEqual(before.get(id),after.get(id)));
+        const unpaired=mismatches.filter(id=>!before.has(id)||!after.has(id));
+        console.log('BACKUP_PAIRS count='+mismatches.length+' unpaired='+unpaired.length);
+        const id=mismatches.find(value=>before.has(value)&&after.has(value));
+        const pair=id===undefined?undefined:before.get(id);
+        if(pair){
+          try{
+            type Check={
+              columns:string[]; tree:string; operator_ids:(string|null)[]; function_ids:(string|null)[]; type_ids:(string|null)[];
+            };
+            const readCheck=async(db:typeof pool)=>inTransaction(db,async client=>{
+              await client.query('SET LOCAL search_path TO pg_catalog,public');
+              const {rows}=await client.query<Check>(`SELECT x.conbin::text AS tree,ARRAY(
+                SELECT a.attname::text FROM unnest(x.conkey) WITH ORDINALITY k(attnum,ord)
+                JOIN pg_attribute a ON a.attrelid=x.conrelid AND a.attnum=k.attnum ORDER BY k.ord
+              ) AS columns,ident.operator_ids,ident.function_ids,ident.type_ids
+              FROM pg_constraint x JOIN pg_class c ON c.oid=x.conrelid
+              CROSS JOIN LATERAL (
+                SELECT coalesce(array_agg(m[1]||':'||CASE WHEN m[2]='0' THEN 'none' ELSE obj.identity END ORDER BY ord)
+                    FILTER (WHERE m[1]='opno'),ARRAY[]::text[]) AS operator_ids,
+                  coalesce(array_agg(m[1]||':'||CASE WHEN m[2]='0' THEN 'none' ELSE obj.identity END ORDER BY ord)
+                    FILTER (WHERE m[1] IN ('opfuncid','funcid')),ARRAY[]::text[]) AS function_ids,
+                  coalesce(array_agg(m[1]||':'||CASE WHEN m[2]='0' THEN 'none' ELSE obj.identity END ORDER BY ord)
+                    FILTER (WHERE m[1] NOT IN ('opno','opfuncid','funcid')),ARRAY[]::text[]) AS type_ids
+                FROM regexp_matches(x.conbin::text,
+                  ':(opno|opfuncid|funcid|consttype|vartype|resulttype|opresulttype|funcresulttype) ([0-9]+)', 'g')
+                  WITH ORDINALITY AS t(m,ord)
+                LEFT JOIN LATERAL pg_identify_object(
+                  CASE WHEN m[1]='opno' THEN 'pg_operator'::regclass
+                    WHEN m[1] IN ('opfuncid','funcid') THEN 'pg_proc'::regclass ELSE 'pg_type'::regclass END,
+                  nullif(m[2],'0')::oid,0) obj ON true
+              ) ident
+              WHERE c.relnamespace='public'::regnamespace AND c.relname=$1 AND x.conname=$2 AND x.contype='c'
+                AND 1=(SELECT count(*) FROM pg_constraint other
+                  WHERE other.conrelid=x.conrelid AND other.contype='c' AND other.conkey=x.conkey)`,[pair.relname,pair.conname]);
+              return rows.length===1?rows[0]:undefined;
+            },true);
+            const [left,right]=await Promise.all([readCheck(pool),readCheck(restored)]);
+            if(!left||!right) console.log('BACKUP_CHECK alias=unknown category=unknown operatorsEqual=false functionsEqual=false typesEqual=false');
+            else {
+              // Static migration aliases. An ordered signature must identify
+              // exactly one deployed CHECK on the table and one reviewed predicate.
+              const aliases:Record<string,string>={
+                'foreign_currency_accounts:name':'account-name',
+                'foreign_currency_accounts:kind':'account-kind',
+                'foreign_currency_accounts:opening_minor':'account-opening',
+                'foreign_currency_accounts:version':'account-version',
+                'foreign_currency_release_permits:export_contract':'account-permit-version',
+                'foreign_currency_units:code,minor_digits':'unit-precision',
+                'foreign_currency_transfer_release_permits:account_export_contract':'transfer-account-permit',
+                'foreign_currency_transfer_release_permits:export_contract':'transfer-permit-version',
+                'foreign_currency_transfer_records:export_contract':'transfer-contract',
+                'foreign_currency_transfer_records:source_digits':'transfer-source-digits',
+                'foreign_currency_transfer_records:target_digits':'transfer-target-digits',
+                'foreign_currency_transfer_records:debit_minor':'transfer-debit',
+                'foreign_currency_transfer_records:credit_minor':'transfer-credit',
+                'foreign_currency_transfer_records:rate_target_per_source':'transfer-rate',
+                'foreign_currency_transfer_records:source_id,target_id,source_currency,target_currency':'transfer-distinct',
+                'foreign_currency_transfer_records:occurred_at,recorded_at':'transfer-finite-dates',
+                'foreign_currency_transfer_records:credit_minor,source_factor,debit_minor,rate_target_per_source,target_factor':'transfer-rounding-range',
+                'foreign_currency_transfer_records:rounded,credit_minor,source_factor,debit_minor,rate_target_per_source,target_factor':'transfer-rounded-flag',
+              };
+              const alias=isDeepStrictEqual(left.columns,right.columns)
+                ? aliases[pair.relname+':'+left.columns.join(',')]??'unknown':'unknown';
+              const tokens=(tree:string)=>tree.match(/"(?:\\.|[^"\\])*"|[{}\[\]()]|[^\s{}\[\]()]+/g)??[];
+              const a=tokens(left.tree),b=tokens(right.tree);
+              const first=a.findIndex((value,i)=>value!==b[i]);
+              const field=first<0?'':a.slice(0,first+1).reverse().find(value=>value.startsWith(':'))??'';
+              const tag=first<0?a.length!==b.length:a[first-1]==='{'||b[first-1]==='{';
+              const category=first<0&&!tag?'unknown':tag?'structure':
+                [':opno',':opfuncid',':funcid',':consttype',':vartype',':resulttype',':opresulttype',':funcresulttype'].includes(field)?'identity':
+                [':constvalue',':constisnull'].includes(field)?'constant':
+                [':location',':stmt_location'].includes(field)?'location':
+                [':coerceformat',':relabelformat',':funcformat',':boolop'].includes(field)?'coercion-or-boolean':'other';
+              const identityEqual=(x:(string|null)[],y:(string|null)[])=>!x.includes(null)&&!y.includes(null)&&isDeepStrictEqual(x,y);
+              console.log('BACKUP_CHECK alias='+alias+' category='+category+
+                ' operatorsEqual='+identityEqual(left.operator_ids,right.operator_ids)+
+                ' functionsEqual='+identityEqual(left.function_ids,right.function_ids)+
+                ' typesEqual='+identityEqual(left.type_ids,right.type_ids));
+            }
+          }catch{console.log('BACKUP_CHECK alias=unknown category=unknown operatorsEqual=false functionsEqual=false typesEqual=false');}
         }
-      }catch{console.log('BACKUP_STRUCTURE unavailable=true');}
+      }
     }
     assert.deepEqual(restoredMetadata,sourceMetadata);
     assert.equal(await restoredPairs.exportJson(first.scope),before);assert.equal(await restoredPairs.exportJson(second.scope),otherBefore);
