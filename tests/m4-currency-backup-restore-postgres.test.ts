@@ -269,7 +269,7 @@ test('isolated PostgreSQL backup and restore preserves complete currency v3 reco
               };
               const alias=isDeepStrictEqual(left.columns,right.columns)
                 ? aliases[pair.relname+':'+left.columns.join(',')]??'unknown':'unknown';
-              const tokens=(tree:string)=>tree.match(/"(?:\\.|[^"\\])*"|[{}\[\]()]|[^\s{}\[\]()]+/g)??[];
+              const tokens=(tree:string)=>tree.match(/"(?:\\.|[^"\\])*"|[{}[\]()]|[^\s{}[\]()]+/g)??[];
               const a=tokens(left.tree),b=tokens(right.tree);
               const first=a.findIndex((value,i)=>value!==b[i]);
               const field=first<0?'':a.slice(0,first+1).reverse().find(value=>value.startsWith(':'))??'';
