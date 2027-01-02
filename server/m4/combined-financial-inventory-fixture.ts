@@ -6,6 +6,8 @@ import { buildCombinedFinancialCandidate } from '../../shared/m4/combined-financ
 import { HttpError,missing } from '../error.ts';
 import { combinedCatalogMatches } from './combined-financial-catalog-fixture.ts';
 import type { CatalogColumn } from './combined-financial-catalog-fixture.ts';
+import { criticalIntegrityMatches,criticalIntegrityRelations } from './combined-financial-integrity-fixture.ts';
+import type { ConstraintRow,TriggerRow } from './combined-financial-integrity-fixture.ts';
 
 const scopeInput=z.strictObject({workspaceId:z.uuid().transform(v=>v.toLowerCase()),userId:z.uuid().transform(v=>v.toLowerCase())});
 type Scope=z.infer<typeof scopeInput>;
@@ -91,10 +93,10 @@ const selections={
 function unavailable():never{throw new HttpError(422,'combined_candidate_unavailable','A complete declared synthetic financial record candidate is unavailable.');}
 function requireProcess(){
   if(process.env.CI!=='true'||process.env.GITHUB_ACTIONS!=='true'||process.env.GITHUB_REF_TYPE!=='branch'
-    ||process.env.GITHUB_REF!=='refs/heads/m4-combined-financial-v4-catalog-qualification'||process.env.EXPENSEER_CI_M4_COMBINED_INVENTORY!=='1'
+    ||process.env.GITHUB_REF!=='refs/heads/m4-combined-financial-v4-critical-integrity-qualification'||process.env.EXPENSEER_CI_M4_COMBINED_INVENTORY!=='1'
     ||process.env.DATABASE_URL!==undefined||process.platform!=='linux'||process.getuid?.()===0)throw new Error('Disposable combined inventory qualification required.');
 }
-type QueryStage='identity'|'schema'|'catalog'|'ledger_view'|'migration_names'|'owner'|'account_permit'|'pair_permit'|'capture_time'
+type QueryStage='identity'|'schema'|'catalog'|'critical_constraints'|'critical_triggers'|'ledger_view'|'migration_names'|'owner'|'account_permit'|'pair_permit'|'capture_time'
   | `count_${keyof typeof tables|'workspace'}` | `projection_${keyof typeof cap}`;
 /** Qualification-only diagnostic. Static labels and reviewed SQLSTATE only;
  * no statement text, column value, scope ID, credentials or error message. */
@@ -139,6 +141,30 @@ async function requireReader(client:PoolClient,owner:Scope){
     WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp_%'
     AND c.relkind IN ('r','p','v','m','f','S','c') LIMIT 1001`));
   if(!combinedCatalogMatches(catalog.rows,['public.workspaces',...Object.values(tables)]))unavailable();
+  // Critical selected relational safeguards; no CHECK expression equivalence
+  // is inferred from dependency sets. Only exact source function hashes leave
+  // the database, not code text or row data.
+  const {rows:criticalConstraints}=await observedQuery('critical_constraints',()=>client.query<ConstraintRow>(`SELECT n.nspname||'.'||c.relname AS relation,x.contype AS kind,
+    ARRAY(SELECT a.attname::text FROM unnest(x.conkey) WITH ORDINALITY k(attnum,ord) JOIN pg_catalog.pg_attribute a ON a.attrelid=x.conrelid AND a.attnum=k.attnum ORDER BY k.ord) AS columns,
+    rn.nspname||'.'||r.relname AS reference,
+    ARRAY(SELECT a.attname::text FROM unnest(x.confkey) WITH ORDINALITY k(attnum,ord) JOIN pg_catalog.pg_attribute a ON a.attrelid=x.confrelid AND a.attnum=k.attnum ORDER BY k.ord) AS referenced,
+    x.convalidated AS validated,x.condeferrable AS deferrable,x.condeferred AS deferred,x.connoinherit AS "noInherit",x.conislocal AS local,
+    x.coninhcount::integer AS "inheritCount",x.conparentid=0 AS parentless,x.conbin IS NOT NULL AS "hasExpression",
+    x.confupdtype AS "updateAction",x.confdeltype AS "deleteAction",x.confmatchtype AS "matchType"
+    FROM pg_catalog.pg_constraint x JOIN pg_catalog.pg_class c ON c.oid=x.conrelid JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+    LEFT JOIN pg_catalog.pg_class r ON r.oid=x.confrelid LEFT JOIN pg_catalog.pg_namespace rn ON rn.oid=r.relnamespace
+    WHERE n.nspname||'.'||c.relname=ANY($1::text[]) AND x.contype IN ('p','u','f','c') LIMIT 201`,[criticalIntegrityRelations]));
+  const {rows:criticalTriggers}=await observedQuery('critical_triggers',()=>client.query<TriggerRow>(`SELECT n.nspname||'.'||c.relname AS relation,t.tgname AS name,pn.nspname||'.'||p.proname AS "functionName",
+    t.tgtype::integer AS type,t.tgenabled AS enabled,t.tgdeferrable AS deferrable,t.tginitdeferred AS deferred,t.tgconstraint<>0 AS "isConstraint",
+    t.tgnargs::integer AS arguments,t.tgqual IS NULL AS unconditional,cardinality(t.tgattr::smallint[])=0 AS "allColumns",
+    pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(p.prosrc,'UTF8')),'hex') AS "bodySha",p.proconfig AS configuration,
+    p.prosecdef AS "securityDefiner",l.lanname AS language,p.prorettype='pg_catalog.trigger'::regtype AS "returnsTrigger",
+    p.pronargs::integer AS "functionArguments",p.provolatile AS volatility,
+    EXISTS(SELECT 1 FROM pg_catalog.aclexplode(coalesce(p.proacl,pg_catalog.acldefault('f',p.proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE') AS "publicExecute"
+    FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+    JOIN pg_catalog.pg_proc p ON p.oid=t.tgfoid JOIN pg_catalog.pg_namespace pn ON pn.oid=p.pronamespace JOIN pg_catalog.pg_language l ON l.oid=p.prolang
+    WHERE NOT t.tgisinternal AND n.nspname||'.'||c.relname=ANY($1::text[]) LIMIT 101`,[criticalIntegrityRelations]));
+  if(!criticalIntegrityMatches(criticalConstraints,criticalTriggers))unavailable();
   const names=(await observedQuery('migration_names',()=>client.query<{name:string}>('SELECT name FROM public.expenseer_migrations ORDER BY name'))).rows.map(r=>r.name),baseline=await migrationNames();
   if(baseline.length!==12||JSON.stringify(baseline)!==JSON.stringify(names))unavailable();
   const {rows}=await observedQuery('owner',()=>client.query(`SELECT w.id AS "workspaceId",m.user_id AS "userId",w.name,w.currency AS "currencyCode",w.locale,w.time_zone AS "timeZone",

@@ -22,7 +22,7 @@ import type { PoolClient } from 'pg';
 
 test('combined financial inventory uses one independent disposable read-only workspace snapshot',async()=>{
   assert.equal(process.env.CI,'true');assert.equal(process.env.GITHUB_ACTIONS,'true');assert.equal(process.env.GITHUB_REF_TYPE,'branch');
-  assert.equal(process.env.GITHUB_REF,'refs/heads/m4-combined-financial-v4-catalog-qualification');
+  assert.equal(process.env.GITHUB_REF,'refs/heads/m4-combined-financial-v4-critical-integrity-qualification');
   assert.equal(process.env.EXPENSEER_CI_M4_COMBINED_INVENTORY,'1');
   const url=localDatabaseUrl(process.env.TEST_DATABASE_URL,'expenseer_test'),target=new URL(url);
   assert.equal(target.hostname,'127.0.0.1');assert.equal(target.port,'55432');assert.equal(target.username,'expenseer_test');assert.match(target.password,/^[A-F0-9]{48}$/);
@@ -87,6 +87,33 @@ test('combined financial inventory uses one independent disposable read-only wor
       const allowed=JSON.parse(await readCombinedCandidate(pool,empty));assert.equal(allowed.completePersonalExport,false);
       for(const key of ['sessions','local_auth_tokens','idempotency_keys','password_hash','csrf_token','token_hash','request_hash'])assert.ok(!JSON.stringify(allowed).includes(key));
     }finally{await pool.query('GRANT SELECT ON public.sessions,public.local_auth_tokens,public.idempotency_keys TO expenseer_test');}
+    // Disposable metadata-only mutations of critical scaffolding. No production
+    // grant/schema change, and no attempt to treat a restored CHECK as equivalent.
+    const checkName=(await pool.query<{name:string}>(`SELECT pg_catalog.quote_ident(conname) AS name FROM pg_catalog.pg_constraint
+      WHERE conrelid='public.expense_category_splits'::regclass AND contype='c'
+        AND conkey=ARRAY[(SELECT attnum FROM pg_catalog.pg_attribute WHERE attrelid=conrelid AND attname='amount_paise')]::smallint[]`)).rows;
+    assert.equal(checkName.length,1);
+    await pool.query('ALTER TABLE public.expense_category_splits DROP CONSTRAINT '+checkName[0].name);
+    await assert.rejects(readCombinedCandidate(pool,empty),{code:'combined_candidate_unavailable'});
+    await pool.query('ALTER TABLE public.expense_category_splits ADD CONSTRAINT '+checkName[0].name+' CHECK(amount_paise BETWEEN 1 AND 9000000000000000) NOT VALID');
+    await assert.rejects(readCombinedCandidate(pool,empty),{code:'combined_candidate_unavailable'});
+    await pool.query('ALTER TABLE public.expense_category_splits VALIDATE CONSTRAINT '+checkName[0].name);
+    const fkName=(await pool.query<{name:string}>(`SELECT pg_catalog.quote_ident(conname) AS name FROM pg_catalog.pg_constraint
+      WHERE conrelid='public.expense_category_allocations'::regclass AND contype='f' AND confrelid='public.expense_category_splits'::regclass`)).rows;
+    assert.equal(fkName.length,1);
+    await pool.query('ALTER TABLE public.expense_category_allocations DROP CONSTRAINT '+fkName[0].name);
+    await assert.rejects(readCombinedCandidate(pool,empty),{code:'combined_candidate_unavailable'});
+    await pool.query('ALTER TABLE public.expense_category_allocations ADD CONSTRAINT '+fkName[0].name+' FOREIGN KEY(workspace_id,transaction_id) REFERENCES public.expense_category_splits(workspace_id,transaction_id)');
+    await pool.query('ALTER TABLE public.foreign_currency_transfer_records DISABLE TRIGGER reject_foreign_currency_transfer_update_delete');
+    await assert.rejects(readCombinedCandidate(pool,empty),{code:'combined_candidate_unavailable'});
+    await pool.query('ALTER TABLE public.foreign_currency_transfer_records ENABLE TRIGGER reject_foreign_currency_transfer_update_delete');
+    await pool.query('ALTER TABLE public.expense_category_allocations DISABLE TRIGGER expense_category_split_total_allocations');
+    await assert.rejects(readCombinedCandidate(pool,empty),{code:'combined_candidate_unavailable'});
+    await pool.query('ALTER TABLE public.expense_category_allocations ENABLE TRIGGER expense_category_split_total_allocations');
+    await pool.query('ALTER TABLE expenseer_debt_fixture.debts DISABLE TRIGGER debt_immutable');
+    await assert.rejects(readCombinedCandidate(pool,empty),{code:'combined_candidate_unavailable'});
+    await pool.query('ALTER TABLE expenseer_debt_fixture.debts ENABLE TRIGGER debt_immutable');
+    assert.equal(JSON.parse(await readCombinedCandidate(pool,empty)).releaseReady,false);
     const cfg=process.env.EXPENSEER_CI_M4_COMBINED_INVENTORY;delete process.env.EXPENSEER_CI_M4_COMBINED_INVENTORY;
     try{assert.throws(()=>readCombinedCandidate(pool,empty),/Disposable combined inventory qualification required/);}finally{process.env.EXPENSEER_CI_M4_COMBINED_INVENTORY=cfg;}
     await assert.rejects(inTransaction(pool,c=>readCombinedCandidateInSnapshot(c,empty)),/Disposable read-only repeatable snapshot required/);
