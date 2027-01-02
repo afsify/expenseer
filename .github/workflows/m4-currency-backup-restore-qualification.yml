@@ -26,7 +26,8 @@ jobs:
           test "$(id -u)" -ne 0
           test ! -e .env && test ! -L .env
           printf '%s  %s\n' 'b8181f4220ce9b06ac4f1dee5f0fc4ed9e84df6d807db163b7f2a8edfbb2c3d6' docs/M4_FOREIGN_CURRENCY_RELEASE.md | sha256sum --check --status
-          printf '%s  %s\n' '148e57454f76da991d9496de107302c61384c05bb7fc9cc06f4fcb07ec2f249d' tests/m4-currency-backup-restore-postgres.test.ts | sha256sum --check --status
+          printf '%s  %s\n' '030bba634354607ca38a6d0b7ba19c944aaeb93ddc448a5bbb985bb431dce0e8' tests/m4-currency-backup-restore-postgres.test.ts | sha256sum --check --status
+          printf '%s  %s\n' '0acaba38e1c7e111bf74ab2868c6c0a0af10539f65b26da88f7cc36e9453249c' tests/fixtures/m4-fx-catalog-attestation.ts | sha256sum --check --status
           printf '%s  %s\n' 'c388a27a59988c43cc563261c8398b712473acfb8bd9d53c259e4c5be137d9ce' tests/fixtures/m4-managed-preview-admission.ts | sha256sum --check --status
           test "$(git hash-object server/provision-managed-preview.ts)" = ba9df2d5228bf94b9610e2c4ec9398feebbcb63c
           printf '%s  %s\n' 'd7235df9d73943161ba81f62c3b85e38e5e144e063f1a4b7f32f3c74a3a112b4' tests/fixtures/m4-rate-forward-receipt.ts | sha256sum --check --status

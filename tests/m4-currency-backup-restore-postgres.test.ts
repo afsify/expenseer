@@ -24,6 +24,7 @@ import { readPersonalXlsx } from '../server/m3/personal-xlsx.ts';
 
 import { applyRateForwardWithReceipt } from './fixtures/m4-rate-forward-receipt.ts';
 import { verifyManagedPreviewAdmission } from './fixtures/m4-managed-preview-admission.ts';
+import { attestFxCatalog, buildFxCatalogReference } from './fixtures/m4-fx-catalog-attestation.ts';
 
 const run=promisify(execFile);
 const sourceDb='expenseer_test',restoreDb='expenseer_restore_test';
@@ -96,14 +97,17 @@ test('isolated PostgreSQL backup and restore preserves complete currency v3 reco
       await client.query(rateForwardSql);
     }),{code:'42P01'});
     let freshRateDefinition:string|undefined;
+    let fxReference:Awaited<ReturnType<typeof buildFxCatalogReference>>|undefined;
     await assert.rejects(inTransaction(pool,async client=>{
-      await client.query(accountReleaseSql);
-      await client.query(transferReleaseSql);
-      await client.query(rateForwardSql);
+      fxReference=await buildFxCatalogReference(client,[accountReleaseSql,transferReleaseSql,rateForwardSql]);
       freshRateDefinition=(await readRateCheck(client)).definition;
       throw releaseRollback;
     }),error=>error===releaseRollback);
     assert.ok(freshRateDefinition);
+    assert.ok(fxReference);
+    const trustedFxReference=fxReference;
+    const attest=(db:typeof pool)=>inTransaction(db,client=>attestFxCatalog(client,trustedFxReference),true);
+    await assert.rejects(attest(pool),{message:'FX critical catalog mismatch.'});
     const {rows:[absentFx]}=await pool.query(`SELECT
       to_regclass('public.foreign_currency_accounts') IS NULL AS accounts,
       to_regclass('public.foreign_currency_transfer_records') IS NULL AS transfers`);
@@ -247,6 +251,24 @@ test('isolated PostgreSQL backup and restore preserves complete currency v3 reco
     assert.deepEqual(await readRateCheck(pool),appliedRateCheck);
     assert.deepEqual((await pool.query('SELECT name,checksum FROM public.expenseer_migrations ORDER BY name')).rows,baseline.rows);
     await verifyManagedPreviewAdmission(pool,'with-receipt');
+    const attested={criticalCatalogAttested:true,releaseReady:false};
+    assert.deepEqual(await attest(pool),attested);
+    const denialChecks=[
+      ["ALTER TABLE public.foreign_currency_transfer_records DISABLE TRIGGER reject_foreign_currency_transfer_truncate",
+        'FX critical catalog mismatch.'],
+      ["GRANT SELECT (rate_target_per_source) ON public.foreign_currency_transfer_records TO expenseer_preview_runtime",
+        'FX critical catalog mismatch.'],
+      ["UPDATE fx_rate_rehearsal.receipts SET postimage_hash=repeat('0',64)",
+        'FX rate receipt or CHECK postimage mismatch.'],
+    ] as const;
+    for(const [tamper,message] of denialChecks){
+      await assert.rejects(inTransaction(pool,async client=>{
+        await client.query(tamper);
+        await attestFxCatalog(client,trustedFxReference);
+        assert.fail('Tampered FX attestation unexpectedly succeeded.');
+      }),{message});
+    }
+    assert.deepEqual(await attest(pool),attested);
     const sourceMetadata=await metadata(pool);
     assert.equal(sourceMetadata.triggers.length,2);
     assert.equal(sourceMetadata.functions.length,1);
@@ -274,6 +296,7 @@ test('isolated PostgreSQL backup and restore preserves complete currency v3 reco
     const restoredPairs=foreignCurrencyTransferRecords(restored,release3),restoredAccounts=foreignCurrencyAccounts(restored,release3);
     const restoredMetadata=await metadata(restored);
     await verifyManagedPreviewAdmission(restored,'restored-receipt');
+    assert.deepEqual(await attest(restored),attested);
     assert.deepEqual((await restored.query('SELECT * FROM fx_rate_rehearsal.receipts ORDER BY release_id')).rows,receiptRows);
     const fields={
       constraints:['relname','conname','definition','convalidated'],
