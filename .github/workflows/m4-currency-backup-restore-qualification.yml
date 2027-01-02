@@ -26,7 +26,9 @@ jobs:
           test "$(id -u)" -ne 0
           test ! -e .env && test ! -L .env
           printf '%s  %s\n' 'b8181f4220ce9b06ac4f1dee5f0fc4ed9e84df6d807db163b7f2a8edfbb2c3d6' docs/M4_FOREIGN_CURRENCY_RELEASE.md | sha256sum --check --status
-          printf '%s  %s\n' '18624bc615ed8de397d5862cb22b2e53f12acabae27499177f7d9e94e38d3ccc' tests/m4-currency-backup-restore-postgres.test.ts | sha256sum --check --status
+          printf '%s  %s\n' '148e57454f76da991d9496de107302c61384c05bb7fc9cc06f4fcb07ec2f249d' tests/m4-currency-backup-restore-postgres.test.ts | sha256sum --check --status
+          printf '%s  %s\n' 'c388a27a59988c43cc563261c8398b712473acfb8bd9d53c259e4c5be137d9ce' tests/fixtures/m4-managed-preview-admission.ts | sha256sum --check --status
+          test "$(git hash-object server/provision-managed-preview.ts)" = ba9df2d5228bf94b9610e2c4ec9398feebbcb63c
           printf '%s  %s\n' 'd7235df9d73943161ba81f62c3b85e38e5e144e063f1a4b7f32f3c74a3a112b4' tests/fixtures/m4-rate-forward-receipt.ts | sha256sum --check --status
           test "$(git hash-object server/app.ts)" = 20c96da32e99d4853be0fcc6824b3ce26c59e0bb
           test "$(git hash-object server/auth.ts)" = c6c030990a1c68bf38dbf32ef15de707d4902821
@@ -133,6 +135,7 @@ jobs:
           PGPASSWORD="$bootstrap" "$bin/psql" -Xq -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 55432 -U expenseer_ci_bootstrap -d postgres >"$work/provision.log" 2>&1 <<SQL
           CREATE ROLE expenseer_dev LOGIN PASSWORD '$dev';
           CREATE ROLE expenseer_test LOGIN PASSWORD '$test_db';
+          CREATE ROLE expenseer_preview_runtime NOLOGIN;
           REVOKE CONNECT ON DATABASE postgres, template0, template1 FROM PUBLIC;
           CREATE DATABASE expenseer_dev OWNER expenseer_dev ALLOW_CONNECTIONS false;
           CREATE DATABASE expenseer_test OWNER expenseer_test ALLOW_CONNECTIONS false;

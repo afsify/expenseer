@@ -23,6 +23,7 @@ import { readPersonalCsv } from '../server/m2/personal-export.ts';
 import { readPersonalXlsx } from '../server/m3/personal-xlsx.ts';
 
 import { applyRateForwardWithReceipt } from './fixtures/m4-rate-forward-receipt.ts';
+import { verifyManagedPreviewAdmission } from './fixtures/m4-managed-preview-admission.ts';
 
 const run=promisify(execFile);
 const sourceDb='expenseer_test',restoreDb='expenseer_restore_test';
@@ -65,6 +66,7 @@ test('isolated PostgreSQL backup and restore preserves complete currency v3 reco
     }
     await identity(pool,sourceDb);await identity(restored,restoreDb);
     const names=await migrationNames();assert.equal(names.length,12);assert.deepEqual(await migrate(pool),names);
+    await verifyManagedPreviewAdmission(pool,'baseline');
     const accountReleaseSql=await readFile(new URL('../server/m4/release/013_foreign_currency_accounts.up.sql',import.meta.url),'utf8');
     const transferReleaseSql=await readFile(new URL('../server/m4/release/014_foreign_currency_transfers.up.sql',import.meta.url),'utf8');
     const rateForwardSql=await readFile(new URL('../server/m4/release/014_rate_check_flatten.forward.sql',import.meta.url),'utf8');
@@ -126,6 +128,7 @@ test('isolated PostgreSQL backup and restore preserves complete currency v3 reco
       occurredAt:'2026-08-01T00:00:00+05:30',notes:'Fictional backup INR expense'}));
     const ordinaryCsv=await readPersonalCsv(pool,ordinary.scope),ordinaryXlsx=await readPersonalXlsx(pool,ordinary.scope);
     await apply('013_foreign_currency_accounts.up.sql');await apply('014_foreign_currency_transfers.up.sql');
+    await verifyManagedPreviewAdmission(pool,'without-receipt');
     for(const {scope} of [first,second,v2])await pool.query(`INSERT INTO public.foreign_currency_release_permits
       (workspace_id,owner_user_id,export_contract) VALUES($1,$2,'personal-currency-v2')`,[scope.workspaceId,scope.userId]);
     for(const {scope} of [first,second])await pool.query(`INSERT INTO public.foreign_currency_transfer_release_permits
@@ -243,6 +246,7 @@ test('isolated PostgreSQL backup and restore preserves complete currency v3 reco
     }),error=>error===releaseRollback);
     assert.deepEqual(await readRateCheck(pool),appliedRateCheck);
     assert.deepEqual((await pool.query('SELECT name,checksum FROM public.expenseer_migrations ORDER BY name')).rows,baseline.rows);
+    await verifyManagedPreviewAdmission(pool,'with-receipt');
     const sourceMetadata=await metadata(pool);
     assert.equal(sourceMetadata.triggers.length,2);
     assert.equal(sourceMetadata.functions.length,1);
@@ -269,6 +273,7 @@ test('isolated PostgreSQL backup and restore preserves complete currency v3 reco
     assert.equal(createHash('sha256').update(await readFile(archive)).digest('hex'),checksum);
     const restoredPairs=foreignCurrencyTransferRecords(restored,release3),restoredAccounts=foreignCurrencyAccounts(restored,release3);
     const restoredMetadata=await metadata(restored);
+    await verifyManagedPreviewAdmission(restored,'restored-receipt');
     assert.deepEqual((await restored.query('SELECT * FROM fx_rate_rehearsal.receipts ORDER BY release_id')).rows,receiptRows);
     const fields={
       constraints:['relname','conname','definition','convalidated'],

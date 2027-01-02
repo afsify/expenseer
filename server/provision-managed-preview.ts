@@ -225,6 +225,13 @@ async function checkSchema(client: PoolClient, expected: Awaited<ReturnType<type
   return wanted.length;
 }
 
+/** Read-only schema and pre-grant ACL checks used by the disposable admission probe. */
+export async function inspectManagedPreviewCatalog(client: PoolClient) {
+  const applied = await checkSchema(client, await checkedMigrations());
+  await checkRuntimePrivileges(client);
+  return applied;
+}
+
 const lockKey = "hashtextextended('expenseer:managed-preview-provision:v1', 0)";
 
 export function fictionalReviewers(env: NodeJS.ProcessEnv) {
