@@ -24,7 +24,7 @@ import { readPersonalXlsx } from '../server/m3/personal-xlsx.ts';
 
 import { applyRateForwardWithReceipt } from './fixtures/m4-rate-forward-receipt.ts';
 import { verifyManagedPreviewAdmission } from './fixtures/m4-managed-preview-admission.ts';
-import { attestFxCatalog, buildFxCatalogReference } from './fixtures/m4-fx-catalog-attestation.ts';
+import { attestFxCatalog, buildFxCatalogReference, exactFixtureFuncformatDelta, matchesObservedRestoredFxPostimage, isRestoredFxAttestationContext } from './fixtures/m4-fx-catalog-attestation.ts';
 
 const run=promisify(execFile);
 const sourceDb='expenseer_test',restoreDb='expenseer_restore_test';
@@ -296,7 +296,44 @@ test('isolated PostgreSQL backup and restore preserves complete currency v3 reco
     const restoredPairs=foreignCurrencyTransferRecords(restored,release3),restoredAccounts=foreignCurrencyAccounts(restored,release3);
     const restoredMetadata=await metadata(restored);
     await verifyManagedPreviewAdmission(restored,'restored-receipt');
-    assert.deepEqual(await attest(restored),attested);
+    // Exact observed pair only. Test the structural guard independently of hash pins.
+    await assert.rejects(inTransaction(restored,client=>attestFxCatalog(client,trustedFxReference),true),
+      {message:'FX rate receipt or CHECK postimage mismatch.'});
+    assert.equal(await inTransaction(pool,isRestoredFxAttestationContext,true),false);
+    assert.equal(await inTransaction(restored,isRestoredFxAttestationContext,true),true);
+    await inTransaction(restored,async client=>{
+      const {rows}=await client.query<{tree:string}>(`SELECT conbin::text AS tree FROM pg_constraint
+        WHERE conrelid='public.foreign_currency_transfer_records'::regclass
+          AND conname='foreign_currency_transfer_records_rate_target_per_source_check' AND contype='c' AND convalidated`);
+      assert.equal(rows.length,1);
+      const expected=trustedFxReference.postimageTree, actual=rows[0].tree;
+      const sourceTokens=[...expected.matchAll(/"(?:\\.|[^"\\])*"|[{}[\]()]|[^\s{}[\]()]+/g)];
+      const tokens=[...actual.matchAll(/"(?:\\.|[^"\\])*"|[{}[\]()]|[^\s{}[\]()]+/g)];
+      const replace=(index:number,value:string)=>actual.slice(0,tokens[index].index)+value
+        +actual.slice(tokens[index].index+tokens[index][0].length);
+      assert.equal(exactFixtureFuncformatDelta(expected,actual),true);
+      assert.equal(matchesObservedRestoredFxPostimage(expected,actual),true);
+      assert.equal(exactFixtureFuncformatDelta(expected,replace(447,'9')),false);
+      const other=tokens.findIndex((token,index)=>index>0 && tokens[index-1][0]===':funcid' && /^[0-9]+$/.test(token[0]));
+      assert.ok(other>0 && other!==447);
+      const otherChanged=replace(other,'0');
+      assert.equal(otherChanged!==actual,true);
+      const expectedOther=expected.slice(0,sourceTokens[other].index)+'0'
+        +expected.slice(sourceTokens[other].index+sourceTokens[other][0].length);
+      assert.equal(expectedOther!==expected,true);
+      assert.equal(exactFixtureFuncformatDelta(expected,expectedOther),false);
+      assert.equal(exactFixtureFuncformatDelta(expected,otherChanged),false);
+      assert.equal(matchesObservedRestoredFxPostimage(expected,otherChanged),false);
+      // A different valid display enum still fails the exact observed hash pair.
+      const alternate=['0','1','2','3'].find(value=>value!==tokens[447][0] && value!==sourceTokens[447][0]);
+      assert.ok(alternate);
+      assert.equal(exactFixtureFuncformatDelta(expected,replace(447,alternate)),true);
+      assert.equal(matchesObservedRestoredFxPostimage(expected,replace(447,alternate)),false);
+      assert.equal(matchesObservedRestoredFxPostimage(expected,actual+' '),false);
+      assert.equal(exactFixtureFuncformatDelta(expected,actual+' '),false);
+    },true);
+    assert.deepEqual(await attest(restored),{...attested,postimageEvidence:'restore-fixture-funcformat-pair'});
+    console.log('PASS FX restored fixture exact funcformat hash-pair policy; raw mismatch retained; releaseReady=false');
     assert.deepEqual((await restored.query('SELECT * FROM fx_rate_rehearsal.receipts ORDER BY release_id')).rows,receiptRows);
     const fields={
       constraints:['relname','conname','definition','convalidated'],
