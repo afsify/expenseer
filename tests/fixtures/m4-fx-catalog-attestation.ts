@@ -96,7 +96,7 @@ async function rateTree(client: PoolClient) {
       AND conname='foreign_currency_transfer_records_rate_target_per_source_check'
       AND contype='c' AND convalidated`);
   if (rows.length !== 1 || !rows[0].tree) throw new Error('Rate CHECK reference unavailable.');
-  return hash(rows[0].tree);
+  return rows[0].tree;
 }
 
 const receiptId = '014_rate_check_flatten.forward.sql';
@@ -108,16 +108,57 @@ export async function buildFxCatalogReference(client: PoolClient, scripts: reado
   if ((await capture(client)).some(group => group.length)) throw new Error('FX reference requires a clean catalog.');
   await client.query(scripts[0]);
   await client.query(scripts[1]);
-  const preimage_hash = await rateTree(client);
+  const preimage_hash = hash(await rateTree(client));
   await client.query(scripts[2]);
-  const postimage_hash = await rateTree(client);
+  const postimageTree = await rateTree(client);
+  const postimage_hash = hash(postimageTree);
   if (preimage_hash === postimage_hash) throw new Error('Expected a forward rate CHECK change.');
   const catalog = await capture(client);
   const receipt = { release_id: receiptId, script_hash: digests[2], predecessor_hash: digests[1], preimage_hash, postimage_hash };
-  return { catalog, receipt };
+  return { catalog, receipt, postimageTree };
 }
 
 type Reference = Awaited<ReturnType<typeof buildFxCatalogReference>>;
+
+// Diagnostics only: neither token comparison nor location inspection permits admission.
+function diagnosePostimage(expected: string, actual: string) {
+  const tokens = (tree: string) => tree.match(/"(?:\\.|[^"\\])*"|[{}[\]()]|[^\s{}[\]()]+/g) ?? [];
+  const left = tokens(expected), right = tokens(actual);
+  const tagNames = new Set(['BOOLEXPR','OPEXPR','FUNCEXPR','RELABELTYPE','COERCEVIAIO','CONST','VAR']);
+  const fieldNames = new Set(['location','stmt_location','opno','opfuncid','funcid','consttype','vartype',
+    'resulttype','opresulttype','funcresulttype','constvalue','constisnull','coerceformat','relabelformat',
+    'funcformat','boolop','opcollid','inputcollid','funccollid','constcollid','varcollid','resultcollid',
+    'consttypmod','constlen','constbyval','varno','varattno','vartypmod','varlevelsup','varnosyn','varattnosyn','args']);
+  function label(items: string[], index: number) {
+    const value = items[index];
+    if (value === undefined) return 'end';
+    if (value === '{') return 'node-open';
+    if (value === '}') return 'node-close';
+    if (['(',')','[',']'].includes(value)) return 'group';
+    if (items[index-1] === '{') return tagNames.has(value) ? value : 'other-node';
+    return value.startsWith(':') ? 'field' : 'atom';
+  }
+  function field(items: string[], index: number) {
+    const value = items.slice(0,index+1).reverse().find(item=>item.startsWith(':'))?.slice(1);
+    return value && fieldNames.has(value) ? value : 'unknown';
+  }
+  const locations = new Set([':location',':stmt_location']);
+  let first = -1, different = 0, locationDifferences = 0;
+  for (let i=0;i<Math.max(left.length,right.length);i++) {
+    if (left[i] === right[i]) continue;
+    if (first === -1) first=i;
+    different++;
+    if (i>0 && left[i-1]===right[i-1] && locations.has(left[i-1])
+        && left[i]!==undefined && right[i]!==undefined
+        && /^-?[0-9]+$/.test(left[i]) && /^-?[0-9]+$/.test(right[i])) locationDifferences++;
+  }
+  const locationOnly = left.length===right.length && different>0 && different===locationDifferences;
+  console.error('FX_ATTEST_STRUCTURE expectedTokens='+left.length+' actualTokens='+right.length+
+    ' differences='+different+' locationDifferences='+locationDifferences+' locationOnly='+locationOnly+
+    ' first='+Math.max(0,first)+' expectedTag='+(first<0?'same':label(left,first))+
+    ' actualTag='+(first<0?'same':label(right,first))+
+    ' expectedField='+(first<0?'unknown':field(left,first))+' actualField='+(first<0?'unknown':field(right,first)));
+}
 
 /** Read-only check against an independent reference. It cannot approve release. */
 export async function attestFxCatalog(client: PoolClient, reference: Reference, diagnoseRestored = false) {
@@ -154,9 +195,13 @@ export async function attestFxCatalog(client: PoolClient, reference: Reference, 
     }
     if (!receiptMatches) throw new Error('FX rate receipt or CHECK postimage mismatch.');
     stage = 'postimage';
-    const currentPostimage = await rateTree(client);
+    const currentPostimageTree = await rateTree(client);
+    const currentPostimage = hash(currentPostimageTree);
     if (currentPostimage !== reference.receipt.postimage_hash) {
-      if (diagnoseRestored) console.error(`FX_ATTEST_POSTIMAGE expectedDigest=${reference.receipt.postimage_hash} actualDigest=${currentPostimage}`);
+      if (diagnoseRestored) {
+        console.error(`FX_ATTEST_POSTIMAGE expectedDigest=${reference.receipt.postimage_hash} actualDigest=${currentPostimage}`);
+        diagnosePostimage(reference.postimageTree,currentPostimageTree);
+      }
       throw new Error('FX rate receipt or CHECK postimage mismatch.');
     }
     return { criticalCatalogAttested: true, releaseReady: false } as const;
