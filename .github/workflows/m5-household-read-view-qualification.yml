@@ -1,0 +1,160 @@
+# Disposable M5 household HTTP read view only; no runtime authorization or financial posting.
+name: Expenseer M5 synthetic household HTTP account read view
+on:
+  push:
+    branches:
+      - m5-household-read-view-qualification
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    if: github.ref_type == 'branch' && github.ref_name == 'm5-household-read-view-qualification'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.23.5'
+      - name: Verify exact M5 read view source and untouched personal baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(node --version)" = v22.23.5
+          test "$(id -u)" -ne 0
+          test ! -e .env && test ! -L .env
+
+
+
+          printf '%s  %s\n' '4be07c9470be45a5d90d3c4877e208b90ecb1b95f8bf3f9f9adaf61402c626eb' server/m5/household-access-fixture.sql | sha256sum --check --status
+          printf '%s  %s\n' '6a4dd904653a749b8f9a668dd7569ca19cdeb306868bf2c1dd3d4aaa8fcfd408' server/m5/household-access-fixture.ts | sha256sum --check --status
+          printf '%s  %s\n' '3ceaa80235d9954796b90731646d58c197000c5db0859cc8c4d578e4c81f1023' tests/m5-household-storage-postgres.test.ts | sha256sum --check --status
+          printf '%s  %s\n' '590dc3cb8d8154923e795ef2834292d856396f86258bbbe9e284468ff616ffd5' server/m5/household-command-fixture.sql | sha256sum --check --status
+          printf '%s  %s\n' '57e9d2ea23b67e9b545c203160303cdfc9ae30277d50f69ce8c39a7284452730' server/m5/household-command-fixture.ts | sha256sum --check --status
+          printf '%s  %s\n' '363dacfb4f116403bd711c0727d9379aa7297d95b15e12a87a118a1c4c94517b' tests/m5-household-commands-postgres.test.ts | sha256sum --check --status
+          test "$(git hash-object shared/m5/household-access.ts)" = 2c0400b5c3c9a8023fbd44f139064e9869d3e1de
+          test "$(git hash-object server/db.ts)" = 17a8c649d48d4a8de3f0de0e02e8e6e305618e3d
+          test "$(git hash-object server/migrate.ts)" = e21ac4e8641a7c94fad48df3d758a357d1f10095
+          test "$(git hash-object server/config.ts)" = 687f24c4558545e649bc28fea1ff4818ce1e352d
+          test "$(git hash-object server/auth.ts)" = c6c030990a1c68bf38dbf32ef15de707d4902821
+          test "$(git hash-object server/model.ts)" = 21e84e1dace44baac722489c08a0eb6dd3c7ce0b
+          test "$(git hash-object migrations/001_foundation.sql)" = a031bcf26afcce053439c823481ffd81078dfe3b
+          test "$(git hash-object server/m4/combined-financial-catalog-fixture.ts)" = bc6fe02ca4a0793b4b16a28c1936078859bec204
+          test "$(git hash-object server/m4/combined-financial-inventory-fixture.ts)" = d3d93950be8c30d8efd53beb9bde6b8b96d6d433
+          printf '%s  %s\n' '5d6fae46126722219948c8358c691485d16d772a1b64f9a2808428594d1c9ece' server/m5/household-read-fixture.ts | sha256sum --check --status
+          printf '%s  %s\n' '8151e8790dc804b3632e0ff15d61f8b24df7e5f21e5145b4476b9785086e179d' tests/m5-household-read-postgres.test.ts | sha256sum --check --status
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run typecheck
+          npm run lint
+          npm test
+          node --experimental-test-isolation=none --test tests/m5-household-access.test.ts tests/m4-combined-financial-candidate.test.ts tests/m4-manual-card-statements.test.ts tests/m4-manual-net-worth.test.ts tests/m4-manual-investments.test.ts tests/m4-manual-debt.test.ts tests/m4-manual-fx.test.ts tests/m2-personal-export.test.ts tests/m3-personal-xlsx.test.ts
+      - name: Build verified PostgreSQL 17.12 in runner scratch space
+        id: pg_build
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential bison flex libreadline-dev zlib1g-dev libicu-dev libssl-dev pkg-config
+          pgroot=$(mktemp -d "$RUNNER_TEMP/expenseer-pg17.XXXXXXXX")
+          keep=0
+          cleanup_build() {
+            rc=$?
+            trap - EXIT
+            [[ "$pgroot" == "$RUNNER_TEMP"/expenseer-pg17.* && -d "$pgroot" && ! -L "$pgroot" ]] || exit 1
+            if (( keep )); then
+              rm -rf -- "$pgroot/postgresql-17.12" "$pgroot/postgresql-17.12.tar.bz2"
+            else
+              rm -rf -- "$pgroot"
+            fi
+            exit "$rc"
+          }
+          trap cleanup_build EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          archive="$pgroot/postgresql-17.12.tar.bz2"
+          curl --fail --silent --show-error --proto '=https' --output "$archive" https://ftp.postgresql.org/pub/source/v17.12/postgresql-17.12.tar.bz2
+          test "$(stat -c %s "$archive")" = 22292547
+          printf '%s  %s\n' '9cf136a703d8ee2f83465c43be4e9e8e7930c82b0bfba13be7e2537be769ac55' "$archive" | sha256sum --check --strict
+          tar -xjf "$archive" -C "$pgroot"
+          (
+            cd "$pgroot/postgresql-17.12"
+            ./configure --prefix="$pgroot/install" --with-ssl=openssl
+            make -j2
+            make -j2 install
+          )
+          bin="$pgroot/install/bin"
+          for tool in initdb pg_ctl pg_controldata postgres psql; do test -x "$bin/$tool"; done
+          test "$("$bin/postgres" --version)" = 'postgres (PostgreSQL) 17.12'
+          printf 'EXPENSEER_PG_BUILD_ROOT=%s\nEXPENSEER_PG_BIN=%s\n' "$pgroot" "$bin" >> "$GITHUB_ENV"
+          keep=1
+      - name: Qualify disposable household HTTP read access against fresh PostgreSQL snapshots
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          bin="$EXPENSEER_PG_BIN"
+          test "$bin" = "$EXPENSEER_PG_BUILD_ROOT/install/bin"
+          test "$("$bin/postgres" --version)" = 'postgres (PostgreSQL) 17.12'
+          work=$(mktemp -d "$RUNNER_TEMP/expenseer-m5.XXXXXXXX")
+          db_started=0
+          cleanup() {
+            rc=$?
+            trap - EXIT
+            if (( db_started )) || [[ -f "$work/pg-data/postmaster.pid" ]]; then
+              if ! "$bin/pg_ctl" -D "$work/pg-data" -w -t 15 -m fast stop >/dev/null 2>&1; then
+                echo 'Owned PostgreSQL did not confirm shutdown'; exit 1
+              fi
+            fi
+            [[ "$work" == "$RUNNER_TEMP"/expenseer-m5.* && -d "$work" && ! -L "$work" ]] || exit 1
+            rm -rf -- "$work"
+            exit "$rc"
+          }
+          trap cleanup EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          test -z "$(ss -H -ltn "sport = :55432")"
+          secret() { node -e "process.stdout.write(require('node:crypto').randomBytes(24).toString('hex').toUpperCase())"; }
+          bootstrap=$(secret); dev=$(secret); test_db=$(secret)
+          printf '%s\n' "$bootstrap" > "$work/bootstrap"
+          "$bin/initdb" -D "$work/pg-data" --username=expenseer_ci_bootstrap --pwfile="$work/bootstrap" --auth=scram-sha-256 --encoding=UTF8 --locale=C >/dev/null
+          rm -- "$work/bootstrap"
+          identity=$(LC_ALL=C "$bin/pg_controldata" "$work/pg-data" | awk -F ': *' '/^Database system identifier:/ {print $2}')
+          [[ "$identity" =~ ^[1-9][0-9]+$ ]]
+          "$bin/pg_ctl" -D "$work/pg-data" -l "$work/postgres.log" -w -t 15 -o "-h 127.0.0.1 -p 55432 -c unix_socket_directories=''" start >/dev/null
+          db_started=1
+          observed=$(PGPASSWORD="$bootstrap" "$bin/psql" -XqAt -h 127.0.0.1 -p 55432 -U expenseer_ci_bootstrap -d postgres -c "SELECT system_identifier || '|' || current_setting('data_directory') || '|' || host(inet_server_addr()) FROM pg_control_system()")
+          test "$observed" = "$identity|$work/pg-data|127.0.0.1"
+          PGPASSWORD="$bootstrap" "$bin/psql" -Xq -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 55432 -U expenseer_ci_bootstrap -d postgres >"$work/provision.log" 2>&1 <<SQL
+          CREATE ROLE expenseer_dev LOGIN PASSWORD '$dev';
+          CREATE ROLE expenseer_test LOGIN PASSWORD '$test_db';
+          REVOKE CONNECT ON DATABASE postgres, template0, template1 FROM PUBLIC;
+          CREATE DATABASE expenseer_dev OWNER expenseer_dev ALLOW_CONNECTIONS false;
+          CREATE DATABASE expenseer_test OWNER expenseer_test ALLOW_CONNECTIONS false;
+          REVOKE CONNECT, TEMPORARY ON DATABASE expenseer_dev, expenseer_test FROM PUBLIC;
+          ALTER DATABASE expenseer_dev ALLOW_CONNECTIONS true;
+          ALTER DATABASE expenseer_test ALLOW_CONNECTIONS true;
+          SQL
+          unset bootstrap
+          state=$(PGPASSWORD="$test_db" "$bin/psql" -XqAt -h 127.0.0.1 -p 55432 -U expenseer_test -d expenseer_test -c "SELECT current_database() || '|' || current_user || '|' || has_database_privilege(current_user, 'expenseer_dev', 'CONNECT')")
+          test "$state" = 'expenseer_test|expenseer_test|false'
+          unset DATABASE_URL TEST_DATABASE_URL
+          if ! TEST_DATABASE_URL="postgres://expenseer_test:$test_db@127.0.0.1:55432/expenseer_test" EXPENSEER_CI_M5_HOUSEHOLD_READ=1 node --experimental-test-isolation=none --test tests/m5-household-read-postgres.test.ts >"$work/m5.log" 2>&1; then
+            grep -E '^# (tests|pass|fail|cancelled|skipped) [0-9]+$|^not ok [0-9]+ - disposable household HTTP read view' "$work/m5.log" || true
+            grep -oE 'tests/m5-household-read-postgres\.test\.ts:[0-9]+:[0-9]+' "$work/m5.log" | head -n 5 || true
+            exit 1
+          fi
+          for count in 'tests 1' 'pass 1' 'fail 0' 'cancelled 0' 'skipped 0'; do grep -Fxq "# $count" "$work/m5.log"; done
+          printf '%s\n' 'PASS disposable household HTTP read view: generated process-only identity, fresh generation and grants, owner and viewer isolation, private and foreign denial, revoked and rejoined credentials, unchanged personal baseline'
+      - name: Remove runner PostgreSQL build and installation
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          root=${EXPENSEER_PG_BUILD_ROOT:-}
+          if [[ -n "$root" ]]; then
+            [[ "$root" == "$RUNNER_TEMP"/expenseer-pg17.* && -d "$root" && ! -L "$root" ]]
+            rm -rf -- "$root"
+          fi
