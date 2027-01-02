@@ -4,6 +4,8 @@ import { inTransaction } from '../db.ts';
 import { migrationNames } from '../migration-readiness.ts';
 import { buildCombinedFinancialCandidate } from '../../shared/m4/combined-financial-candidate.ts';
 import { HttpError,missing } from '../error.ts';
+import { combinedCatalogMatches } from './combined-financial-catalog-fixture.ts';
+import type { CatalogColumn } from './combined-financial-catalog-fixture.ts';
 
 const scopeInput=z.strictObject({workspaceId:z.uuid().transform(v=>v.toLowerCase()),userId:z.uuid().transform(v=>v.toLowerCase())});
 type Scope=z.infer<typeof scopeInput>;
@@ -89,10 +91,10 @@ const selections={
 function unavailable():never{throw new HttpError(422,'combined_candidate_unavailable','A complete declared synthetic financial record candidate is unavailable.');}
 function requireProcess(){
   if(process.env.CI!=='true'||process.env.GITHUB_ACTIONS!=='true'||process.env.GITHUB_REF_TYPE!=='branch'
-    ||process.env.GITHUB_REF!=='refs/heads/m4-combined-financial-v4-split-history-qualification'||process.env.EXPENSEER_CI_M4_COMBINED_INVENTORY!=='1'
+    ||process.env.GITHUB_REF!=='refs/heads/m4-combined-financial-v4-catalog-qualification'||process.env.EXPENSEER_CI_M4_COMBINED_INVENTORY!=='1'
     ||process.env.DATABASE_URL!==undefined||process.platform!=='linux'||process.getuid?.()===0)throw new Error('Disposable combined inventory qualification required.');
 }
-type QueryStage='identity'|'schema'|'ledger_view'|'migration_names'|'owner'|'account_permit'|'pair_permit'|'capture_time'
+type QueryStage='identity'|'schema'|'catalog'|'ledger_view'|'migration_names'|'owner'|'account_permit'|'pair_permit'|'capture_time'
   | `count_${keyof typeof tables|'workspace'}` | `projection_${keyof typeof cap}`;
 /** Qualification-only diagnostic. Static labels and reviewed SQLSTATE only;
  * no statement text, column value, scope ID, credentials or error message. */
@@ -123,6 +125,20 @@ async function requireReader(client:PoolClient,owner:Scope){
   if(relations.rows.length!==expected.length||relations.rows.some(r=>r.kind!=='r')||new Set(relations.rows.map(r=>r.relation)).size!==expected.length)unavailable();
   const view=await observedQuery('ledger_view',()=>client.query("SELECT 1 FROM pg_catalog.pg_class WHERE oid=pg_catalog.to_regclass('public.ledger_entries') AND relkind='v'"));
   if(view.rowCount!==1)unavailable();
+  // Names/types/permissions only. No secret, session, idempotency or platform
+  // row contents are selected. Catalog query is in the same repeatable snapshot.
+  // Ordinary indexes, system/toast/temp catalogues are not logical data tables.
+  const catalog=await observedQuery('catalog',()=>client.query<CatalogColumn>(`SELECT n.nspname||'.'||c.relname AS relation,c.relkind AS kind,
+    a.attname AS column,pg_catalog.format_type(a.atttypid,a.atttypmod) AS "dataType",a.attnotnull AS "notNull",
+    a.attgenerated AS generated,a.attidentity AS identity,
+    CASE WHEN c.relkind IN ('r','p','v','m','f') AND a.attnum IS NOT NULL
+      THEN pg_catalog.has_column_privilege(c.oid,a.attnum,'SELECT') ELSE false END AS selectable,
+    pg_catalog.has_schema_privilege(n.oid,'USAGE') AS "schemaUsage"
+    FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+    LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
+    WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp_%'
+    AND c.relkind IN ('r','p','v','m','f','S','c') LIMIT 1001`));
+  if(!combinedCatalogMatches(catalog.rows,['public.workspaces',...Object.values(tables)]))unavailable();
   const names=(await observedQuery('migration_names',()=>client.query<{name:string}>('SELECT name FROM public.expenseer_migrations ORDER BY name'))).rows.map(r=>r.name),baseline=await migrationNames();
   if(baseline.length!==12||JSON.stringify(baseline)!==JSON.stringify(names))unavailable();
   const {rows}=await observedQuery('owner',()=>client.query(`SELECT w.id AS "workspaceId",m.user_id AS "userId",w.name,w.currency AS "currencyCode",w.locale,w.time_zone AS "timeZone",

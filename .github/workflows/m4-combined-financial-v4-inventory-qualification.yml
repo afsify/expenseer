@@ -3,12 +3,12 @@ name: Expenseer M4 combined financial v4 inventory candidate
 on:
   push:
     branches:
-      - m4-combined-financial-v4-split-history-qualification
+      - m4-combined-financial-v4-catalog-qualification
 permissions:
   contents: read
 jobs:
   synthetic:
-    if: github.ref_type == 'branch' && github.ref_name == 'm4-combined-financial-v4-split-history-qualification'
+    if: github.ref_type == 'branch' && github.ref_name == 'm4-combined-financial-v4-catalog-qualification'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -28,8 +28,10 @@ jobs:
 
 
 
-          printf '%s  %s\n' '72af1770a04dc3d8193bf7fd7ed0cbe19c3a8de8fb61707a263b711f94f2f6bc' server/m4/combined-financial-inventory-fixture.ts | sha256sum --check --status
-          printf '%s  %s\n' '04b4c2ebb0b5075922ca4679d0d3f536e430f3fd28a0e09e2e41d23b35f0e24c' tests/m4-combined-financial-inventory-postgres.test.ts | sha256sum --check --status
+          printf '%s  %s\n' '7e52750b65cc08c75479fc73d133274f1952381795bc8f76ec3624063331e3bb' server/m4/combined-financial-inventory-fixture.ts | sha256sum --check --status
+          printf '%s  %s\n' '83bb591af0dff4d71737ca8a59e1ee877333cc2413f91e72ee52a5919ff6ede6' tests/m4-combined-financial-inventory-postgres.test.ts | sha256sum --check --status
+          test "$(git hash-object server/m4/combined-financial-catalog-fixture.ts)" = bc6fe02ca4a0793b4b16a28c1936078859bec204
+          test "$(git hash-object server/migrate.ts)" = e21ac4e8641a7c94fad48df3d758a357d1f10095
           test "$(git hash-object server/m4/currency-export-guard.ts)" = a42908e607e9c19fa0b33a2be04de13bcf4a21b7
           test "$(git hash-object server/m4/personal-currency-export.ts)" = 53cb0228440d99483f4eed1e5a391d4b1fd1bc72
           test "$(git hash-object server/m4/foreign-currency-transfers.ts)" = 410d51883611854590318bff743efdb13789f80b
@@ -161,12 +163,12 @@ jobs:
           if ! TEST_DATABASE_URL="postgres://expenseer_test:$test_db@127.0.0.1:55432/expenseer_test" EXPENSEER_CI_M4_COMBINED_INVENTORY=1 node --experimental-test-isolation=none --test tests/m4-combined-financial-inventory-postgres.test.ts >"$work/m4.log" 2>&1; then
             grep -E '^# (tests|pass|fail|cancelled|skipped) [0-9]+$|^not ok [0-9]+ - combined financial inventory uses' "$work/m4.log" || true
             grep -E '^([[:space:]]*#[[:space:]]*)?M4_INVENTORY_DIAGNOSTIC fixture=[0-5] phase=read kind=(Error|TypeError|RangeError|ZodError|HttpError|DatabaseError|AssertionError|unknown) code=(combined_candidate_unavailable|not_found|42P01|42703|42P02|42P08|42804|42883|42601|22P02|22007|22008|22003|25006|42501|57014|25P02|08006|23503|23514|40001|40P01|unknown)$' "$work/m4.log" || true
-            grep -E '^([[:space:]]*#[[:space:]]*)?M4_INVENTORY_QUERY stage=(identity|schema|ledger_view|migration_names|owner|account_permit|pair_permit|capture_time|count_(workspace|accounts|categories|transactions|foreignOpeningAccounts|foreignTransferRecords|debts|repayments|holdings|valuations|statements|credits|labels|transactionLabels|monthlyBudgets|savingsGoals|plannedPayments|recurringReminders|transactionTemplates|savedHistoryFilters|categoryRules|reportingExclusionEvents|expenseCategorySplits|expenseCategoryAllocations|expenseCategorySplitEvents)|projection_(accounts|categories|transactions|labels|transactionLabels|monthlyBudgets|savingsGoals|plannedPayments|recurringReminders|transactionTemplates|savedHistoryFilters|categoryRules|reportingExclusionEvents|expenseCategorySplits|expenseCategoryAllocations|expenseCategorySplitEvents|foreignOpeningAccounts|foreignTransferRecords|debts|repayments|holdings|valuations|statements|credits)) phase=failure code=(42703|unknown)$' "$work/m4.log" || true
+            grep -E '^([[:space:]]*#[[:space:]]*)?M4_INVENTORY_QUERY stage=(identity|schema|catalog|ledger_view|migration_names|owner|account_permit|pair_permit|capture_time|count_(workspace|accounts|categories|transactions|foreignOpeningAccounts|foreignTransferRecords|debts|repayments|holdings|valuations|statements|credits|labels|transactionLabels|monthlyBudgets|savingsGoals|plannedPayments|recurringReminders|transactionTemplates|savedHistoryFilters|categoryRules|reportingExclusionEvents|expenseCategorySplits|expenseCategoryAllocations|expenseCategorySplitEvents)|projection_(accounts|categories|transactions|labels|transactionLabels|monthlyBudgets|savingsGoals|plannedPayments|recurringReminders|transactionTemplates|savedHistoryFilters|categoryRules|reportingExclusionEvents|expenseCategorySplits|expenseCategoryAllocations|expenseCategorySplitEvents|foreignOpeningAccounts|foreignTransferRecords|debts|repayments|holdings|valuations|statements|credits)) phase=failure code=(42703|unknown)$' "$work/m4.log" || true
             grep -oE 'tests/m4-combined-financial-inventory-postgres\.test\.ts:[0-9]+:[0-9]+' "$work/m4.log" | head -n 5 || true
             exit 1
           fi
           for count in 'tests 1' 'pass 1' 'fail 0' 'cancelled 0' 'skipped 0'; do grep -Fxq "# $count" "$work/m4.log"; done
-          printf '%s\n' 'PASS disposable combined inventory: actual scoped table counts, complete declared candidate, one read-only repeatable snapshot, actual planning/preferences, reporting and split history snapshots, malformed or missing evidence refusal, unchanged legacy and standalone writer guards'
+          printf '%s\n' 'PASS disposable combined inventory: actual logical catalogue partition and permission refusal, scoped table counts, complete declared candidate, one read-only repeatable snapshot, actual planning/preferences, reporting and split history snapshots, malformed or missing evidence refusal, unchanged legacy and standalone writer guards'
       - name: Remove runner PostgreSQL build and installation
         if: always()
         shell: bash

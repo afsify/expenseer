@@ -22,7 +22,7 @@ import type { PoolClient } from 'pg';
 
 test('combined financial inventory uses one independent disposable read-only workspace snapshot',async()=>{
   assert.equal(process.env.CI,'true');assert.equal(process.env.GITHUB_ACTIONS,'true');assert.equal(process.env.GITHUB_REF_TYPE,'branch');
-  assert.equal(process.env.GITHUB_REF,'refs/heads/m4-combined-financial-v4-split-history-qualification');
+  assert.equal(process.env.GITHUB_REF,'refs/heads/m4-combined-financial-v4-catalog-qualification');
   assert.equal(process.env.EXPENSEER_CI_M4_COMBINED_INVENTORY,'1');
   const url=localDatabaseUrl(process.env.TEST_DATABASE_URL,'expenseer_test'),target=new URL(url);
   assert.equal(target.hostname,'127.0.0.1');assert.equal(target.port,'55432');assert.equal(target.username,'expenseer_test');assert.match(target.password,/^[A-F0-9]{48}$/);
@@ -48,6 +48,45 @@ test('combined financial inventory uses one independent disposable read-only wor
       if(rel!=='release/014_foreign_currency_transfers.up.sql')await assert.rejects(readCombinedCandidate(pool,empty),{code:'combined_candidate_unavailable'});
     }
     assert.equal(await readPersonalCsv(pool,empty),beforeSchemas);
+    // Unknown schema/data structures, including sensitive platform additions,
+    // must fail closed without reading their row data. The reader remains in
+    // the same repeatable snapshot and recognizes every declared data relation.
+    assert.equal(JSON.parse(await readCombinedCandidate(pool,empty)).releaseReady,false);
+    await inTransaction(pool,async client=>{
+      const before=await probeCombinedInventoryInSnapshot(client,empty);
+      await pool.query('CREATE TABLE public.synthetic_unknown_inventory (id integer)');
+      const pinned=JSON.parse(await readCombinedCandidateInSnapshot(client,empty));assert.deepEqual(pinned.inventory,before);
+    },true);
+    await assert.rejects(readCombinedCandidate(pool,empty),{code:'combined_candidate_unavailable'});
+    await pool.query('DROP TABLE public.synthetic_unknown_inventory');
+    await pool.query('CREATE SCHEMA synthetic_unknown_schema');
+    await pool.query('CREATE VIEW synthetic_unknown_schema.synthetic_unknown_view AS SELECT 1 AS fixture');
+    await assert.rejects(readCombinedCandidate(pool,empty),{code:'combined_candidate_unavailable'});
+    await pool.query('DROP VIEW synthetic_unknown_schema.synthetic_unknown_view');await pool.query('DROP SCHEMA synthetic_unknown_schema');
+    await pool.query('ALTER TABLE public.sessions RENAME TO synthetic_missing_session_relation');
+    await assert.rejects(readCombinedCandidate(pool,empty),{code:'combined_candidate_unavailable'});
+    await pool.query('ALTER TABLE public.synthetic_missing_session_relation RENAME TO sessions');
+    await pool.query('ALTER TABLE public.sessions ADD COLUMN synthetic_unknown_column text');
+    await assert.rejects(readCombinedCandidate(pool,empty),{code:'combined_candidate_unavailable'});
+    await pool.query('ALTER TABLE public.sessions DROP COLUMN synthetic_unknown_column');
+    await pool.query('ALTER TABLE public.sessions RENAME COLUMN csrf_token TO synthetic_missing_column');
+    await assert.rejects(readCombinedCandidate(pool,empty),{code:'combined_candidate_unavailable'});
+    await pool.query('ALTER TABLE public.sessions RENAME COLUMN synthetic_missing_column TO csrf_token');
+    // A known column whose type changed also fails; name-only catalogue checks
+    // would miss this. No data read from private session rows.
+    await pool.query('ALTER TABLE public.sessions ALTER COLUMN csrf_token TYPE text');
+    await assert.rejects(readCombinedCandidate(pool,empty),{code:'combined_candidate_unavailable'});
+    await pool.query('ALTER TABLE public.sessions ALTER COLUMN csrf_token TYPE char(64)');
+    // A required projected-column permission is a gate. Private credential
+    // or session columns are not required and never read by this reader.
+    await pool.query('REVOKE SELECT ON public.labels FROM expenseer_test');
+    try{await assert.rejects(readCombinedCandidate(pool,empty),{code:'combined_candidate_unavailable'});}
+    finally{await pool.query('GRANT SELECT ON public.labels TO expenseer_test');}
+    await pool.query('REVOKE SELECT ON public.sessions,public.local_auth_tokens,public.idempotency_keys FROM expenseer_test');
+    try{
+      const allowed=JSON.parse(await readCombinedCandidate(pool,empty));assert.equal(allowed.completePersonalExport,false);
+      for(const key of ['sessions','local_auth_tokens','idempotency_keys','password_hash','csrf_token','token_hash','request_hash'])assert.ok(!JSON.stringify(allowed).includes(key));
+    }finally{await pool.query('GRANT SELECT ON public.sessions,public.local_auth_tokens,public.idempotency_keys TO expenseer_test');}
     const cfg=process.env.EXPENSEER_CI_M4_COMBINED_INVENTORY;delete process.env.EXPENSEER_CI_M4_COMBINED_INVENTORY;
     try{assert.throws(()=>readCombinedCandidate(pool,empty),/Disposable combined inventory qualification required/);}finally{process.env.EXPENSEER_CI_M4_COMBINED_INVENTORY=cfg;}
     await assert.rejects(inTransaction(pool,c=>readCombinedCandidateInSnapshot(c,empty)),/Disposable read-only repeatable snapshot required/);
